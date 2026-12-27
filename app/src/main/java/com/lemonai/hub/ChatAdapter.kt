@@ -4,8 +4,17 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Typeface
+import android.text.Spanned
+import android.text.method.LinkMovementMethod
+import android.text.style.URLSpan
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TableLayout
+import android.widget.TableRow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -13,6 +22,7 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import com.lemonai.hub.databinding.ItemChatMessageBinding
+import com.lemonai.hub.databinding.ItemChoiceBinding
 import com.lemonai.hub.databinding.ItemCodeBlockBinding
 import com.lemonai.hub.databinding.ItemProgressBinding
 import java.io.File
@@ -31,6 +41,7 @@ class ChatAdapter(
     private val onPushZip: (File) -> Unit,
     private val onShare: (String) -> Unit,
     private val onRedo: () -> Unit,
+    private val onChoice: (String) -> Unit,
     private val onSkip: () -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -139,8 +150,8 @@ class ChatAdapter(
             b.zipCard.setOnClickListener { onZipClicked(zip) }
             b.btnPushZip.setOnClickListener { onPushZip(zip) }
         }
-        b.btnCopyMsg.setOnClickListener { copy(it.context, msg.text) }
-        b.btnShareMsg.setOnClickListener { onShare(msg.text) }
+        b.btnCopyMsg.setOnClickListener { copy(it.context, MarkdownText.readable(msg.text)) }
+        b.btnShareMsg.setOnClickListener { onShare(MarkdownText.readable(msg.text)) }
         b.btnRedo.isVisible = isLast && progress == null
         b.btnRedo.setOnClickListener { onRedo() }
     }
@@ -148,22 +159,27 @@ class ChatAdapter(
     private fun renderBody(b: ItemChatMessageBinding, text: String) {
         val ctx = b.root.context
         val inflater = LayoutInflater.from(ctx)
-        val mono = ResourcesCompat.getFont(ctx, R.font.geist_mono) ?: android.graphics.Typeface.MONOSPACE
+        val mono = ResourcesCompat.getFont(ctx, R.font.geist_mono) ?: Typeface.MONOSPACE
         b.bodyContainer.removeAllViews()
         for (segment in MarkdownText.parse(text)) {
             when (segment) {
-                is MarkdownText.Text -> b.bodyContainer.addView(
-                    TextView(ctx).apply {
-                        this.text = MarkdownText.style(segment.text, ContextCompat.getColor(ctx, R.color.surface), mono)
-                        textSize = 16f
-                        setLineSpacing(0f, 1.25f)
-                        setTextColor(ContextCompat.getColor(ctx, R.color.ink))
-                        typeface = ResourcesCompat.getFont(ctx, R.font.geist)
-                        setTextIsSelectable(true)
-                        val gap = (4 * resources.displayMetrics.density).toInt()
-                        setPadding(0, gap, 0, gap)
+                is MarkdownText.Text -> b.bodyContainer.addView(bodyText(ctx, segment.text, mono))
+                is MarkdownText.Table -> b.bodyContainer.addView(table(ctx, segment, mono))
+                is MarkdownText.Choices -> {
+                    if (segment.question.isNotEmpty()) {
+                        b.bodyContainer.addView(bodyText(ctx, segment.question, mono).apply {
+                            textSize = 18f
+                            typeface = ResourcesCompat.getFont(ctx, R.font.geist_medium)
+                            setPadding(0, dp(ctx, 14), 0, dp(ctx, 6))
+                        })
                     }
-                )
+                    for (choice in segment.choices) {
+                        val row = ItemChoiceBinding.inflate(inflater, b.bodyContainer, false)
+                        row.tvChoice.text = choice.label
+                        row.root.setOnClickListener { onChoice(choice.query) }
+                        b.bodyContainer.addView(row.root)
+                    }
+                }
                 is MarkdownText.Code -> {
                     val code = ItemCodeBlockBinding.inflate(inflater, b.bodyContainer, false)
                     code.tvCodeName.text = segment.fileName ?: segment.lang.ifBlank { "Code" }
@@ -175,6 +191,47 @@ class ChatAdapter(
                     b.bodyContainer.addView(code.root)
                 }
             }
+        }
+    }
+
+    private fun dp(ctx: Context, value: Int) = (value * ctx.resources.displayMetrics.density).toInt()
+
+    private fun bodyText(ctx: Context, source: String, mono: Typeface) = TextView(ctx).apply {
+        text = MarkdownText.style(source, ContextCompat.getColor(ctx, R.color.surface), mono, dp(ctx, 18))
+        textSize = 16f
+        setLineSpacing(0f, 1.25f)
+        setTextColor(ContextCompat.getColor(ctx, R.color.ink))
+        setLinkTextColor(ContextCompat.getColor(ctx, R.color.accent))
+        typeface = ResourcesCompat.getFont(ctx, R.font.geist)
+        setTextIsSelectable(true)
+        if ((text as? Spanned)?.getSpans(0, text.length, URLSpan::class.java)?.isNotEmpty() == true) {
+            movementMethod = LinkMovementMethod.getInstance()
+        }
+        setPadding(0, dp(ctx, 4), 0, dp(ctx, 4))
+    }
+
+    private fun table(ctx: Context, table: MarkdownText.Table, mono: Typeface): View {
+        val grid = TableLayout(ctx).apply {
+            setBackgroundResource(R.drawable.bg_outline)
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+            dividerDrawable = ContextCompat.getDrawable(ctx, R.drawable.divider)
+        }
+        table.rows.forEachIndexed { i, cells ->
+            val row = TableRow(ctx)
+            cells.forEach { cell ->
+                row.addView(bodyText(ctx, cell.replace(Regex("(?i)<br\\s*/?>"), "\n"), mono).apply {
+                    textSize = 14.5f
+                    maxWidth = dp(ctx, 220)
+                    if (i == 0) typeface = ResourcesCompat.getFont(ctx, R.font.geist_medium)
+                    setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10))
+                })
+            }
+            grid.addView(row)
+        }
+        return HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, dp(ctx, 8), 0, dp(ctx, 8))
+            addView(grid)
         }
     }
 

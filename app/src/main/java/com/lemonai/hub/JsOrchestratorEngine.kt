@@ -10,7 +10,7 @@ object JsOrchestratorEngine {
      */
     private val TO_MARKDOWN_JS = """
         function toMarkdown(root) {
-            const BLOCK = /^(P|DIV|SECTION|ARTICLE|UL|OL|TABLE|BLOCKQUOTE|RESPONSE-ELEMENT|MESSAGE-CONTENT)$/;
+            const BLOCK = /^(P|DIV|SECTION|ARTICLE|UL|OL|BLOCKQUOTE|RESPONSE-ELEMENT|MESSAGE-CONTENT)$/;
             function codeText(el) {
                 const cm = el.querySelector('.cm-content');
                 const src = cm || el.querySelector('code') || el;
@@ -35,7 +35,7 @@ object JsOrchestratorEngine {
                 if (n.nodeType !== 1) return '';
                 const tag = n.tagName;
                 if (/^(BUTTON|SCRIPT|STYLE|SVG|MAT-ICON|TEMPLATE)$/i.test(tag)) return '';
-                if (n.getAttribute('aria-hidden') === 'true' || n.hidden) return '';
+                if (n.getAttribute('aria-hidden') === 'true' || n.hidden || n.hasAttribute('data-hide-from-message-actions')) return '';
                 if (/(^|\s)(sr-only|cdk-visually-hidden)(\s|$)/.test(n.getAttribute('class') || '')) return '';
                 if (tag === 'PRE' || tag === 'CODE-BLOCK') return fence(n);
                 if (tag === 'BR') return '\n';
@@ -50,9 +50,18 @@ object JsOrchestratorEngine {
                     const list = n.parentElement;
                     const ordered = list && list.tagName === 'OL';
                     const no = ordered ? (list.start || 1) + Array.from(list.children).indexOf(n) : 0;
-                    return '\n' + (ordered ? no + '. ' : '- ') + kids(n).trim() + '\n';
+                    // \u0001 keeps the depth of a nested list while spaces are cleaned up below.
+                    let depth = 0;
+                    for (let e = list && list.parentElement; e && e !== root; e = e.parentElement) if (e.tagName === 'LI') depth++;
+                    return '\n' + '\u0001'.repeat(depth) + (ordered ? no + '. ' : '- ') + kids(n).trim() + '\n';
                 }
-                if (tag === 'TR') return '\n' + Array.from(n.children).map(c => kids(c).trim()).join(' | ');
+                if (tag === 'TABLE') {
+                    const rows = Array.from(n.querySelectorAll('tr')).map(tr => '| ' + Array.from(tr.children)
+                        .map(c => kids(c).trim().replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/')).join(' | ') + ' |');
+                    if (!rows.length) return '';
+                    const line = '|' + ' --- |'.repeat(n.querySelector('tr').children.length);
+                    return '\n\n' + [rows[0], line, ...rows.slice(1)].join('\n') + '\n\n';
+                }
                 if (BLOCK.test(tag)) return '\n\n' + kids(n) + '\n\n';
                 return kids(n);
             }
@@ -62,7 +71,7 @@ object JsOrchestratorEngine {
                 out += parts[i].replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n');
                 if (parts[i + 1]) out += parts[i + 1];
             }
-            return out.replace(/(\n- [^\n]*)\n\n(?=- )/g, '$1\n').trim();
+            return out.replace(/^(\u0001*(?:- |\d+\. )[^\n]*)\n\n(?=\u0001*(?:- |\d+\. ))/gm, '$1\n').trim().replace(/\u0001/g, '    ');
         }
     """
 
@@ -129,63 +138,101 @@ object JsOrchestratorEngine {
     }
 
     /**
-     * Selects the preferred Gemini model (e.g. "Neon") AND switches the bottom mode toggle
-     * from "Chat" to "Task" (above "Describe a task") before sending the prompt.
+     * Gets the Gemini page ready for a message: the preferred model (for example "Neon"), then
+     * "Task" instead of "Chat", then the model once more, because Task can have its own choice.
+     * Each call does one small step and returns {done, task, model}.
+     * Call it again, with the same [run], until "done" is true. Google serves two different
+     * pages, so buttons are found by the log numbers that both of them carry.
      */
-    fun buildSelectGeminiModelJs(modelKeyword: String): String {
-        val kwJson = JSONObject.quote(modelKeyword.lowercase())
+    fun buildPrepareGeminiJs(modelKeyword: String, run: String): String {
+        val kwJson = JSONObject.quote(modelKeyword.trim().lowercase())
+        val runJson = JSONObject.quote(run)
         return """
             (function() {
                 try {
-                    const kw = $kwJson;
-                    // Never touch the sidebar: a chat titled "Neon" or "Task" must not be clicked.
-                    const inPage = el => !el.closest('nav, conversations-list, bard-sidenav, side-navigation-v2, [data-test-id="conversation"], user-query, model-response');
+                    const kw = $kwJson, run = $runJson;
+                    let st = window.__limePrep;
+                    if (!st || st.run !== run) st = window.__limePrep = { run: run, wait: 0, clicks: 0, noToggle: 0 };
+                    const answer = done => JSON.stringify({ done: done, task: st.task || '', model: st.model || st.first || '' });
+                    const seen = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+                    // Never touch chats or messages: one titled "Neon" or "Task" must not be clicked.
+                    // (side-navigation-v2 is not in this list: Google wraps the whole page in it.)
+                    const inPage = el => !el.closest('nav, mat-sidenav, conversations-list, bard-sidenav, [data-test-id="conversation"], user-query, model-response, [data-test-id="user-query"], [data-test-id="model-response"]');
+                    const all = sel => Array.from(document.querySelectorAll(sel)).filter(el => seen(el) && inPage(el));
+                    const words = el => ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+                    const isOn = el => el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-selected') === 'true';
 
-                    function clickTaskToggle() {
-                        const candidates = Array.from(document.querySelectorAll('button, [role="tab"], [role="button"], div, span')).filter(inPage);
-                        const taskBtn = candidates.find(el => {
-                            const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
-                            if (txt !== 'task') return false;
-                            const rect = el.getBoundingClientRect();
-                            return rect.width > 20 && rect.height > 16 && rect.height < 80;
-                        });
-                        if (taskBtn) {
-                            const already = taskBtn.getAttribute('aria-selected') === 'true'
-                                || taskBtn.getAttribute('aria-pressed') === 'true';
-                            if (!already) {
-                                taskBtn.click();
+                    const editor = document.querySelector('rich-textarea [contenteditable="true"], [contenteditable="true"][role="textbox"]');
+                    if (!editor) return answer(false);
+                    // Give the page a moment after each click.
+                    if (st.wait > 0) { st.wait--; return answer(false); }
+
+                    // Returns '' while it is still busy, then how it went.
+                    const chooseModel = m => {
+                        if (!kw) return 'KEPT';
+                        const button = all('[data-test-id="bard-mode-menu-button"]')[0] || all('button[jslog^="314193"], bard-mode-switcher button')[0];
+                        const items = all('[role^="menuitem"], [role="option"]');
+                        const finish = result => {
+                            for (const el of items.length ? [items[0].closest('[role="menu"]') || items[0], document.body] : []) {
+                                el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
                             }
-                            return 'TASK_ON';
+                            if (items.length) st.wait = 1;
+                            return result;
+                        };
+                        if (!button) return m.noButton++ < m.patience ? '' : 'NO_MENU';
+                        if (words(button).includes(kw)) return finish('ON');
+                        const item = items.find(el => { const t = words(el); return t.includes(kw) && t.length < 140; });
+                        if (item) {
+                            if (item.getAttribute('aria-checked') === 'true') return finish('ON');
+                            const locked = item.getAttribute('aria-disabled') === 'true' || item.disabled ||
+                                /(^|\n)\s*lock\s*(\n|$)/.test((item.innerText || '').toLowerCase()) ||
+                                item.querySelector('[fonticon*="lock"], [data-mat-icon-name*="lock"]');
+                            if (locked) return finish('LOCKED');
+                            if (m.picked++ >= 3) return finish('FAILED');
+                            item.click();
+                            st.wait = 1;
+                            return '';
                         }
-                        return 'TASK_NOT_FOUND';
+                        if (items.length) return finish('MISSING');
+                        if (m.opens++ >= 4) return m.picked ? 'FAILED' : 'NO_MENU';
+                        // Slow phones need time to open the menu. A second click would close it.
+                        if (m.opens < 2 || button.getAttribute('aria-expanded') !== 'true') button.click();
+                        st.wait = 3;
+                        return '';
+                    };
+                    const task = all('[jslog^="370080"]')[0] ||
+                        all('button, [role="tab"]').find(el => (el.innerText || '').trim().toLowerCase() === 'task');
+
+                    // Step 1: the model, while the page is still on Chat.
+                    if (!st.task && !st.first && task && !isOn(task)) {
+                        // The button can appear a few seconds after the rest of the page.
+                        st.before = st.before || { patience: 20, opens: 0, noButton: 0, picked: 0 };
+                        st.first = chooseModel(st.before);
+                        return answer(false);
                     }
 
-                    // Step A: Select Gemini Neon model if needed
-                    if (kw) {
-                        const triggers = Array.from(document.querySelectorAll('button, [role="button"]')).filter(inPage);
-                        const switcher = triggers.find(el => {
-                            const t = (el.innerText || el.getAttribute('aria-label') || '').toLowerCase();
-                            return /\b(gemini|neon|model|flash|pro)\b/.test(t);
-                        });
-                        if (switcher && !(switcher.innerText || '').toLowerCase().includes(kw)) {
-                            switcher.click();
-                            setTimeout(function() {
-                                const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, li, div')).filter(inPage);
-                                const target = items.find(el => {
-                                    const t = (el.innerText || '').trim().toLowerCase();
-                                    return t.includes(kw) && t.length < 40;
-                                });
-                                if (target) target.click();
-                                setTimeout(clickTaskToggle, 450);
-                            }, 350);
-                            return 'SELECTING_MODEL_AND_TASK';
-                        }
+                    // Step 2: Task. The switch goes away once Task is on, and open chats have none.
+                    if (!st.task) {
+                        const hint = ['data-placeholder', 'aria-placeholder', 'aria-label'].map(k => editor.getAttribute(k) || '').join(' ');
+                        if (task && isOn(task)) st.task = 'ON';
+                        else if (task && st.clicks < 3) { task.click(); st.clicks++; st.wait = 1; return answer(false); }
+                        else if (task) st.task = 'FAILED';
+                        else if (st.clicks > 0 || /\btask\b/i.test(hint)) st.task = 'ON';
+                        else if (/\/(app|chat)\/[0-9a-f]{8,}/.test(location.pathname)) st.task = 'OPEN_CHAT';
+                        else if (st.noToggle++ >= 8) st.task = 'MISSING';
+                        else return answer(false);
                     }
 
-                    // Step B: Model already active, ensure Task pill is ON
-                    return clickTaskToggle();
+                    // Step 3: the model again. No menu here means that the first choice still counts.
+                    if (!st.model) {
+                        st.after = st.after || { patience: st.first ? 4 : 12, opens: 0, noButton: 0, picked: 0 };
+                        const result = chooseModel(st.after);
+                        if (!result) return answer(false);
+                        st.model = result === 'NO_MENU' && st.first ? st.first : result;
+                    }
+                    return answer(true);
                 } catch (e) {
-                    return 'ERR';
+                    return JSON.stringify({ done: true, task: 'ERROR', model: '' });
                 }
             })();
         """.trimIndent()
@@ -217,7 +264,8 @@ object JsOrchestratorEngine {
                     } catch (e) {
                         el.textContent = value;
                     }
-                    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+                    // "data" is left out on purpose: some editors would type the text a second time.
+                    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
                 }
                 const selectors = [
                     '#prompt-textarea',
@@ -230,11 +278,14 @@ object JsOrchestratorEngine {
                     'div[contenteditable="true"][role="textbox"]',
                     'div[contenteditable="true"]'
                 ];
-                let input = null;
-                for (const sel of selectors) {
-                    const el = document.querySelector(sel);
-                    if (el) { input = el; break; }
-                }
+                const findInput = () => {
+                    for (const sel of selectors) {
+                        const el = document.querySelector(sel);
+                        if (el) return el;
+                    }
+                    return null;
+                };
+                const input = findInput();
                 if (!input) return 'NO_INPUT';
 
                 if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
@@ -244,24 +295,44 @@ object JsOrchestratorEngine {
                     setEditable(input, promptText);
                 }
 
-                setTimeout(function() {
-                    const btnSelectors = [
-                        'button[data-testid="send-button"]',
-                        'button[aria-label="Send prompt"]',
-                        'button[aria-label="Send message"]',
-                        'button[aria-label*="Send" i]',
-                        'button[aria-label*="Submit" i]',
-                        'button.send-button',
-                        'button[type="submit"]',
-                        'div[role="button"][aria-label*="Send" i]'
-                    ];
+                // The button may need time, for example while a file is uploading. Pressed again
+                // only if the message is clearly still waiting in the box.
+                const btnSelectors = [
+                    'button[data-testid="send-button"]',
+                    'button[aria-label="Send prompt"]',
+                    'button[aria-label="Send message"]',
+                    'button[aria-label*="Send" i]',
+                    'button[aria-label*="Submit" i]',
+                    'button.send-button',
+                    'button[jslog^="173899"]',
+                    'button[type="submit"]',
+                    'div[role="button"][aria-label*="Send" i]'
+                ];
+                const squeeze = t => t.replace(/\s+/g, '');
+                const waiting = () => {
+                    const el = findInput();
+                    if (!el) return false;
+                    return squeeze(el.value || el.innerText || '').includes(squeeze(promptText).slice(0, 40));
+                };
+                let looks = 0, presses = 0, rest = 0;
+                const timer = setInterval(function() {
+                    if (++looks > 80 || (presses > 0 && !waiting())) return clearInterval(timer);
+                    if (rest > 0) { rest--; return; }
+                    if (presses >= 3) return clearInterval(timer);
                     for (const sel of btnSelectors) {
-                        const btns = Array.from(document.querySelectorAll(sel));
-                        for (const b of btns) {
-                            if (b && !b.disabled) { b.click(); return; }
+                        for (const b of document.querySelectorAll(sel)) {
+                            if (!b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                                presses++;
+                                rest = 8;
+                                b.click();
+                                return;
+                            }
                         }
                     }
-                    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                    if (looks < 12 || presses > 0 || document.querySelector(btnSelectors.join(','))) return;
+                    presses++;
+                    rest = 8;
+                    (findInput() || input).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
                 }, 350);
 
                 return 'SENT';
@@ -297,7 +368,8 @@ object JsOrchestratorEngine {
                             'model-response message-content',
                             'message-content',
                             '.model-response-text',
-                            '.response-content'
+                            '.response-content',
+                            '[data-test-id="model-response"] [data-model-response-turn-id]'
                         ];
                     } else if (idx === 2) {
                         selectorList = [
@@ -331,7 +403,8 @@ object JsOrchestratorEngine {
                     }
 
                     // Layer 2: Universal Prompt-Anchor Text Fallback (immune to CSS class renames!)
-                    if (!latestText && anchor && anchor.length >= 3) {
+                    // Not for Gemini: its page text around the answer is buttons and notices.
+                    if (!latestText && idx !== 1 && anchor && anchor.length >= 3) {
                         const container = document.querySelector('main') || document.body;
                         const fullText = (container ? container.innerText : '') || '';
                         const pos = fullText.lastIndexOf(anchor);
@@ -361,7 +434,9 @@ object JsOrchestratorEngine {
                         'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"]'
                     );
                     const claudeStreaming = Boolean(document.querySelector('div[data-is-streaming="true"]'));
-                    const streaming = Boolean(stopBtn) || claudeStreaming;
+                    const geminiTurns = document.querySelectorAll('[data-test-id="model-response"][data-turn-status]');
+                    const geminiBusy = geminiTurns.length > 0 && geminiTurns[geminiTurns.length - 1].getAttribute('data-turn-status') !== 'settled';
+                    const streaming = Boolean(stopBtn) || claudeStreaming || geminiBusy;
 
                     return JSON.stringify({
                         count: count,
@@ -499,23 +574,38 @@ object JsOrchestratorEngine {
         };
     """
 
-    /** Newest chats of the Gemini account. "chats" holds {id, title, url} when "state" is OK. */
+    /** Newest chats and tasks of the Gemini account. "chats" holds {id, title, url} when "state" is OK. */
     fun buildRequestGeminiChatsJs(limit: Int): String = """
         (function() {
             $GEMINI_REQUEST_JS
             return runJob('list', async () => {
-                // Pinned and other chats are two lists. Pinned ones may be missing without harm.
-                const other = await ask('MaZiqc', [20, null, [0, null, 1]]);
-                const pinned = await ask('MaZiqc', [20, null, [1, null, 1]]).catch(() => []);
+                // One list each for: other chats, pinned chats, tasks, and everything together.
+                // Which of them hold tasks depends on the account, so all are asked and merged.
+                const filters = [
+                    [0, null, 1], [1, null, 1], [0, null, 1, null, null, null, 1], [null, null, 1, null, null, null, null, null, null, 1]
+                ];
+                const answers = await Promise.all(filters.map(f => ask('MaZiqc', [20, null, f]).catch(e => e)));
+                if (answers.every(a => a instanceof Error)) throw answers[0];
+                // Google puts rarely used fields into an object at the end of the list.
+                const field = (c, no) => {
+                    const last = c[c.length - 1];
+                    if (last && typeof last === 'object' && !Array.isArray(last) && no in last) return last[no];
+                    return c[no - 1];
+                };
+                const account = (location.pathname.match(/^\/u\/\d+(?=\/)/) || [''])[0];
                 const chats = new Map();
-                for (const data of [...other, ...pinned]) {
-                    for (const c of (Array.isArray(data[2]) ? data[2] : [])) {
-                        const id = String(c[0] || '').replace(/^c_/, '');
-                        if (!/^[0-9a-z]{8,}/i.test(id)) continue;
-                        chats.set(id, { id: id, title: String(c[1] || 'Untitled chat'), time: Number((c[5] || [])[0]) || 0,
-                            url: location.origin + (location.pathname.match(/^\/u\/\d+(?=\/)/) || [''])[0] + '/app/' + id });
+                answers.forEach((answer, i) => {
+                    if (answer instanceof Error) return;
+                    for (const data of answer) {
+                        for (const c of (Array.isArray(data[2]) ? data[2] : [])) {
+                            const id = String(c[0] || '').replace(/^c_/, '');
+                            if (!/^[0-9a-z]{8,}/i.test(id) || chats.has(id)) continue;
+                            const task = field(c, 20) === true || field(c, 20) === 1;
+                            chats.set(id, { id: id, title: String(c[1] || (task ? 'Untitled task' : 'Untitled chat')), time: (Number((c[5] || [])[0]) || 0) + (Number((c[5] || [])[1]) || 0) / 1e9,
+                                url: location.origin + account + (task ? '/spark/chat/' : '/app/') + id });
+                        }
                     }
-                }
+                });
                 const newest = [...chats.values()].sort((a, b) => b.time - a.time).slice(0, $limit);
                 return { state: newest.length ? 'OK' : 'NONE', chats: newest };
             });
@@ -541,7 +631,7 @@ object JsOrchestratorEngine {
                         out.push({ user: false, text: text || 'This answer has only pictures. Open Gemini under AI accounts to see it.' });
                     }
                 }
-                return { state: out.length ? 'OK' : 'NONE', messages: out };
+                return { state: out.some(m => !m.user) ? 'OK' : 'NONE', messages: out };
             });
         })();
     """.trimIndent()
@@ -564,12 +654,12 @@ object JsOrchestratorEngine {
                 const seen = new Set();
                 const chats = [];
                 const nodes = document.querySelectorAll(
-                    '[data-test-id="conversation"], conversations-list a[href*="/app/"], bard-sidenav a[href*="/app/"], a[href*="/app/"]'
+                    '[data-test-id="conversation"], conversations-list a[href], a[href*="/app/"], a[href*="/spark/chat/"]'
                 );
                 for (const n of nodes) {
-                    const link = n.matches('a[href]') ? n : (n.querySelector('a[href*="/app/"]') || n.closest('a[href*="/app/"]'));
+                    const link = n.matches('a[href]') ? n : (n.querySelector('a[href*="/app/"], a[href*="/spark/chat/"]') || n.closest('a[href]'));
                     const href = link ? link.href : '';
-                    let id = (href.match(/\/app\/(?:c_)?([0-9a-f]{8,})/) || [])[1] || '';
+                    let id = (href.match(/\/(?:app|spark\/chat)\/(?:c_)?([0-9a-f]{8,})/) || [])[1] || '';
                     if (!id) id = ((n.getAttribute('jslog') || '').match(/c_([0-9a-f]{8,})/) || [])[1] || '';
                     if (!id || seen.has(id)) continue;
                     const titleEl = n.querySelector('.conversation-title') || n;
@@ -612,11 +702,11 @@ object JsOrchestratorEngine {
             try {
                 $TO_MARKDOWN_JS
                 const out = [];
-                for (const n of document.querySelectorAll('user-query, model-response')) {
-                    const isUser = n.tagName === 'USER-QUERY';
+                for (const n of document.querySelectorAll('user-query, model-response, [data-test-id="user-query"], [data-test-id="model-response"]')) {
+                    const isUser = n.tagName === 'USER-QUERY' || n.getAttribute('data-test-id') === 'user-query';
                     const body = isUser
-                        ? (n.querySelector('.query-text') || n)
-                        : (n.querySelector('.markdown') || n.querySelector('message-content') || n);
+                        ? (n.querySelector('.query-text') || n.querySelector('[data-testid="user-prompt-content"]') || n)
+                        : (n.querySelector('.markdown') || n.querySelector('message-content') || n.querySelector('[data-model-response-turn-id]') || n);
                     const text = isUser
                         ? (Array.from(body.querySelectorAll('.query-text-line')).map(l => l.innerText.trim()).join('\n') || body.innerText || '').trim()
                         : toMarkdown(body);

@@ -103,6 +103,9 @@ class MainActivity : AppCompatActivity() {
     private var geminiListJob: Job? = null
     private var geminiListLoadedAt = 0L
     private var geminiListNote = ""
+
+    /** What the Gemini page did not offer last time, so that the note is shown once. */
+    private var geminiMissed: List<String> = emptyList()
     private var forceNextStep = false
     private var steps = listOf<ProgressStep>()
 
@@ -337,9 +340,6 @@ class MainActivity : AppCompatActivity() {
 
         override fun onPageFinished(view: WebView?, url: String?) {
             if (view == null || view !== webViews[i]) return
-            if (i == EngineConfigStore.IDX_GEMINI && settings.geminiModel.isNotBlank()) {
-                view.evaluateJavascript(JsOrchestratorEngine.buildSelectGeminiModelJs(settings.geminiModel), null)
-            }
             checkEngine(i, 1500)
             // Fetched early, so the list is ready when the side menu opens.
             if (i == EngineConfigStore.IDX_GEMINI) refreshGeminiChats(force = false)
@@ -828,7 +828,8 @@ class MainActivity : AppCompatActivity() {
         val engine = currentSession.mode
         setSteps(listOf(ProgressStep("${engines[engine].name} is answering", "", StepState.BUSY)))
         attachFiles(engine, files)
-        val reply = sendAndWaitForReply(engine, userPrompt) ?: return
+        var reply = sendAndWaitForReply(engine, userPrompt) ?: return
+        if (engine == EngineConfigStore.IDX_GEMINI) reply = withGeminiButtons(userPrompt, reply)
         val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
         addAnswer(reply, zip, engines[engine].name, "")
     }
@@ -852,10 +853,64 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun attachFiles(engine: Int, files: List<StagedAttachment>) {
+        // Before the files, because changing the mode afterwards could drop them.
+        if (engine == EngineConfigStore.IDX_GEMINI) prepareGemini()
         if (files.isEmpty()) return
         setStepNote("Attaching files")
         injectFilesIntoWebView(engine, files)
         delay(1500)
+    }
+
+    /** Chooses the preferred model and "Task" on the Gemini page. The message is sent only after this. */
+    private suspend fun prepareGemini() {
+        val wv = webViews[EngineConfigStore.IDX_GEMINI] ?: return
+        val wanted = settings.geminiModel
+        setStepNote(if (wanted.isBlank()) "Choosing Task" else "Choosing $wanted and Task")
+        val run = UUID.randomUUID().toString()
+        var last: JSONObject? = null
+        withTimeoutOrNull(30_000) {
+            while (true) {
+                last = evalJson(wv, JsOrchestratorEngine.buildPrepareGeminiJs(wanted, run)) ?: last
+                if (last?.optBoolean("done") == true) break
+                if (problemIn(diagnoseEngine(EngineConfigStore.IDX_GEMINI)) != null) break
+                delay(400)
+            }
+        }
+        // Let the menu close before anything is typed.
+        delay(400)
+        val missed = buildList {
+            if (last?.optString("model") in listOf("LOCKED", "MISSING", "FAILED")) add(wanted)
+            if (last?.optString("task") in listOf("MISSING", "FAILED")) add("Task")
+        }
+        if (missed.isNotEmpty() && missed != geminiMissed) {
+            addStatus("Gemini did not offer ${missed.joinToString(" or ")}, so this message goes without it.")
+        }
+        geminiMissed = missed
+    }
+
+    /**
+     * The page shows Gemini's suggested replies as buttons, which are not part of its text.
+     * The saved answer has them, so it is used when it holds any.
+     */
+    private suspend fun withGeminiButtons(prompt: String, answer: String): String {
+        val wv = webViews[EngineConfigStore.IDX_GEMINI] ?: return answer
+        val id = geminiIdIn(wv.url.orEmpty()) ?: return answer
+        repeat(12) {
+            val o = evalJson(wv, JsOrchestratorEngine.buildRequestGeminiHistoryJs(id))
+            when (o?.optString("state")) {
+                "OK" -> {
+                    // Only the answer to this very message counts, not an older one.
+                    val messages = parseGeminiMessages(o)
+                    val asked = messages.lastOrNull { it.isUser }?.text.orEmpty().filterNot { it.isWhitespace() }
+                    val same = asked.take(60) == prompt.filterNot { it.isWhitespace() }.take(60)
+                    val saved = messages.lastOrNull()?.takeIf { same && !it.isUser }?.text ?: return answer
+                    return if (MarkdownText.hasTags(saved)) saved else answer
+                }
+                "RUNNING" -> delay(400)
+                else -> return answer
+            }
+        }
+        return answer
     }
 
     // ---------------------------------------------------------------- talking to an AI page
@@ -1046,6 +1101,7 @@ class MainActivity : AppCompatActivity() {
             onPushZip = { confirmPush(it, null) },
             onShare = ::shareText,
             onRedo = ::redoLast,
+            onChoice = { if (!busy()) sendToAi(it, emptyList()) },
             onSkip = { forceNextStep = true }
         )
         binding.rvChat.layoutManager = LinearLayoutManager(this)
@@ -1298,9 +1354,11 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- chats from the Gemini account
 
+    private fun geminiIdIn(url: String): String? =
+        Regex("gemini\\.google\\.com/.*?(?:app|spark/chat)/([0-9a-f]{8,})").find(url)?.groupValues?.get(1)
+
     private fun geminiId(session: ChatSession): String? =
-        Regex("gemini\\.google\\.com/.*?app/([0-9a-f]{8,})")
-            .find(session.engineUrls.getOrNull(EngineConfigStore.IDX_GEMINI).orEmpty())?.groupValues?.get(1)
+        geminiIdIn(session.engineUrls.getOrNull(EngineConfigStore.IDX_GEMINI).orEmpty())
 
     private fun refreshGeminiChats(force: Boolean) {
         if (settings.mode != EngineConfigStore.IDX_GEMINI || isRunning) return
@@ -1477,10 +1535,6 @@ class MainActivity : AppCompatActivity() {
             askForText("Gemini model", settings.geminiModel, "Leave empty to use Gemini's own choice") {
                 settings.geminiModel = it
                 renderSettings()
-                val wv = webViews[EngineConfigStore.IDX_GEMINI]
-                if (it.isNotBlank() && !isRunning) {
-                    wv?.evaluateJavascript(JsOrchestratorEngine.buildSelectGeminiModelJs(settings.geminiModel), null)
-                }
             }
         }
         binding.rowUrls.setOnClickListener { editUrls() }
