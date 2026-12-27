@@ -1,0 +1,129 @@
+package com.lemonai.hub
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+data class ChatSession(
+    val id: String = UUID.randomUUID().toString(),
+    var title: String = "New Chat",
+    /** [MODE_TEAM], or the engine index this chat talks to directly. */
+    var mode: Int = MODE_TEAM,
+    var updatedAt: Long = System.currentTimeMillis(),
+    val messages: MutableList<ChatMessage> = mutableListOf(),
+    val engineUrls: MutableList<String> = mutableListOf(
+        "https://chatgpt.com",
+        "https://gemini.google.com/app",
+        "https://claude.ai/new",
+        "https://chat.deepseek.com"
+    )
+)
+
+/** All AIs work together. */
+const val MODE_TEAM = -1
+
+object ChatSessionStore {
+    private const val FILE_NAME = "limeai_sessions.json"
+
+    fun freshEngineUrls(engines: List<AiEngineConfig>): MutableList<String> {
+        return engines.mapIndexed { idx, eng ->
+            val base = eng.url.trimEnd('/')
+            when (idx) {
+                EngineConfigStore.IDX_GEMINI -> if (base.contains("gemini.google.com")) "https://gemini.google.com/app" else base
+                EngineConfigStore.IDX_CLAUDE -> if (base.contains("claude.ai")) "https://claude.ai/new" else base
+                else -> base
+            }
+        }.toMutableList()
+    }
+
+    fun loadAll(context: Context): MutableList<ChatSession> {
+        val file = File(context.filesDir, FILE_NAME)
+        if (!file.exists()) return mutableListOf()
+        return try {
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            val list = mutableListOf<ChatSession>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val msgs = mutableListOf<ChatMessage>()
+                val msgArr = obj.optJSONArray("messages") ?: JSONArray()
+                for (j in 0 until msgArr.length()) {
+                    val m = msgArr.getJSONObject(j)
+                    val zipPath = m.optString("zipPath", "")
+                    val zipFile = if (zipPath.isNotBlank()) File(zipPath).takeIf { it.exists() } else null
+                    msgs.add(
+                        ChatMessage(
+                            id = m.optLong("id", System.nanoTime()),
+                            isUser = m.optBoolean("isUser", false),
+                            senderLabel = m.optString("senderLabel", "LimeAI"),
+                            text = m.optString("text", ""),
+                            zipFile = zipFile,
+                            zipFileCount = m.optInt("zipFileCount", 0),
+                            zipSaved = m.optBoolean("zipSaved", false),
+                            summary = m.optString("summary", ""),
+                            details = m.optString("details", "")
+                        )
+                    )
+                }
+                val urls = mutableListOf<String>()
+                val urlArr = obj.optJSONArray("engineUrls") ?: JSONArray()
+                for (k in 0 until urlArr.length()) {
+                    urls.add(urlArr.optString(k, ""))
+                }
+                while (urls.size < 4) urls.add(EngineConfigStore.defaults[urls.size].url)
+
+                list.add(
+                    ChatSession(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        title = obj.optString("title", "New Chat"),
+                        mode = obj.optInt("mode", MODE_TEAM),
+                        updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                        messages = msgs,
+                        engineUrls = urls
+                    )
+                )
+            }
+            list.sortByDescending { it.updatedAt }
+            list
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    fun saveAll(context: Context, sessions: List<ChatSession>) {
+        try {
+            val arr = JSONArray()
+            sessions.sortedByDescending { it.updatedAt }.take(40).forEach { s ->
+                val obj = JSONObject()
+                obj.put("id", s.id)
+                obj.put("title", s.title)
+                obj.put("mode", s.mode)
+                obj.put("updatedAt", s.updatedAt)
+
+                val msgArr = JSONArray()
+                s.messages.forEach { m ->
+                    val mo = JSONObject()
+                    mo.put("id", m.id)
+                    mo.put("isUser", m.isUser)
+                    mo.put("senderLabel", m.senderLabel)
+                    mo.put("text", m.text)
+                    mo.put("zipPath", m.zipFile?.absolutePath ?: "")
+                    mo.put("zipFileCount", m.zipFileCount)
+                    mo.put("zipSaved", m.zipSaved)
+                    mo.put("summary", m.summary)
+                    mo.put("details", m.details)
+                    msgArr.put(mo)
+                }
+                obj.put("messages", msgArr)
+
+                val urlArr = JSONArray()
+                s.engineUrls.forEach { urlArr.put(it) }
+                obj.put("engineUrls", urlArr)
+                arr.put(obj)
+            }
+            File(context.filesDir, FILE_NAME).writeText(arr.toString(), Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
+    }
+}

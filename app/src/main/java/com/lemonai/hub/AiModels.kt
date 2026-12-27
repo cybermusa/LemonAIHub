@@ -15,8 +15,21 @@ data class ChatMessage(
     val senderLabel: String,
     val text: String,
     val zipFile: File? = null,
-    val zipFileCount: Int = 0
-)
+    val zipFileCount: Int = 0,
+    val zipSaved: Boolean = false,
+    /** One line about how the answer was made, for example "Planned, built and reviewed". */
+    val summary: String = "",
+    /** Longer notes shown when the summary is tapped. */
+    val details: String = ""
+) {
+    companion object {
+        /** Sender label of small grey notices. The older app versions used the other two. */
+        const val STATUS = "LimeAI Status"
+        private val STATUS_LABELS = setOf(STATUS, "LimeAI Watchdog", "LimeAI")
+    }
+
+    val isStatus: Boolean get() = !isUser && zipFile == null && senderLabel in STATUS_LABELS
+}
 
 object EngineConfigStore {
     private const val PREFS = "lime_ai_v2_prefs"
@@ -52,20 +65,11 @@ object EngineConfigStore {
         e.apply()
     }
 
-    fun loadGeminiModelKeyword(context: Context): String {
-        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return p.getString("gemini_model_keyword", "Neon") ?: "Neon"
-    }
-
-    fun saveGeminiModelKeyword(context: Context, keyword: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString("gemini_model_keyword", keyword.trim().ifEmpty { "Neon" })
-            .apply()
-    }
-
-    fun resetAll(context: Context): MutableList<AiEngineConfig> {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    /** Restores the default web addresses and leaves every other setting alone. */
+    fun resetUrls(context: Context): MutableList<AiEngineConfig> {
+        val e = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        defaults.forEach { e.remove("url_${it.index}") }
+        e.apply()
         return defaults.map { it.copy() }.toMutableList()
     }
 }

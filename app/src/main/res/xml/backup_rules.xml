@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. The GitHub sign-in must not leave this phone. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="limeai_github_prefs.xml" />
+</full-backup-content>

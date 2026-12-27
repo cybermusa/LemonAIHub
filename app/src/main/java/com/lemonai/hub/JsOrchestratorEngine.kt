@@ -4,6 +4,68 @@ import org.json.JSONObject
 
 object JsOrchestratorEngine {
 
+    /**
+     * Converts a rendered reply back to Markdown. Plain innerText drops the ``` fences,
+     * and without them neither the ZIP packager nor the chat screen can find the code.
+     */
+    private val TO_MARKDOWN_JS = """
+        function toMarkdown(root) {
+            const BLOCK = /^(P|DIV|SECTION|ARTICLE|UL|OL|TABLE|BLOCKQUOTE|RESPONSE-ELEMENT|MESSAGE-CONTENT)$/;
+            function codeText(el) {
+                const cm = el.querySelector('.cm-content');
+                const src = cm || el.querySelector('code') || el;
+                return (src.innerText || src.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+$/, '');
+            }
+            function codeLang(el) {
+                const code = el.querySelector('code');
+                const m = ((code && code.className) || '').match(/language-([\w+#.-]+)/);
+                if (m) return m[1];
+                const label = el.querySelector('.code-block-decoration span') || el.querySelector('.code-block-decoration');
+                const t = label ? (label.innerText || '').trim().split('\n')[0].toLowerCase() : '';
+                return /^[\w+#.-]{1,20}$/.test(t) ? t : '';
+            }
+            function fence(el) {
+                const body = codeText(el);
+                const mark = body.includes('```') ? '````' : '```';
+                return '\n\n' + mark + codeLang(el) + '\n' + body + '\n' + mark + '\n\n';
+            }
+            function kids(el) { return Array.from(el.childNodes).map(walk).join(''); }
+            function walk(n) {
+                if (n.nodeType === 3) return n.textContent.replace(/\s+/g, ' ');
+                if (n.nodeType !== 1) return '';
+                const tag = n.tagName;
+                if (/^(BUTTON|SCRIPT|STYLE|SVG|MAT-ICON|TEMPLATE)$/i.test(tag)) return '';
+                if (n.getAttribute('aria-hidden') === 'true' || n.hidden) return '';
+                if (/(^|\s)(sr-only|cdk-visually-hidden)(\s|$)/.test(n.getAttribute('class') || '')) return '';
+                if (tag === 'PRE' || tag === 'CODE-BLOCK') return fence(n);
+                if (tag === 'BR') return '\n';
+                if (tag === 'HR') return '\n\n';
+                if (tag === 'CODE') return '`' + n.textContent + '`';
+                if (tag === 'STRONG' || tag === 'B') {
+                    const t = kids(n).trim();
+                    return t ? '**' + t + '**' : '';
+                }
+                if (/^H[1-6]$/.test(tag)) return '\n\n## ' + kids(n).trim() + '\n\n';
+                if (tag === 'LI') {
+                    const list = n.parentElement;
+                    const ordered = list && list.tagName === 'OL';
+                    const no = ordered ? (list.start || 1) + Array.from(list.children).indexOf(n) : 0;
+                    return '\n' + (ordered ? no + '. ' : '- ') + kids(n).trim() + '\n';
+                }
+                if (tag === 'TR') return '\n' + Array.from(n.children).map(c => kids(c).trim()).join(' | ');
+                if (BLOCK.test(tag)) return '\n\n' + kids(n) + '\n\n';
+                return kids(n);
+            }
+            const parts = walk(root).split(/(^(`{3,})[^\n]*\n[\s\S]*?\n\2$)/m);
+            let out = '';
+            for (let i = 0; i < parts.length; i += 3) {
+                out += parts[i].replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n');
+                if (parts[i + 1]) out += parts[i + 1];
+            }
+            return out.replace(/(\n- [^\n]*)\n\n(?=- )/g, '$1\n').trim();
+        }
+    """
+
     fun buildInitFileTransferJs(fileId: String, fileName: String, mimeType: String): String {
         val idJson = JSONObject.quote(fileId)
         val nameJson = JSONObject.quote(fileName)
@@ -67,8 +129,8 @@ object JsOrchestratorEngine {
     }
 
     /**
-     * Attempts to open Gemini's model selector menu and pick the model matching keyword (e.g. "Neon").
-     * Safely does nothing if the model is already active or not found.
+     * Selects the preferred Gemini model (e.g. "Neon") AND switches the bottom mode toggle
+     * from "Chat" to "Task" (above "Describe a task") before sending the prompt.
      */
     fun buildSelectGeminiModelJs(modelKeyword: String): String {
         val kwJson = JSONObject.quote(modelKeyword.lowercase())
@@ -76,21 +138,52 @@ object JsOrchestratorEngine {
             (function() {
                 try {
                     const kw = $kwJson;
-                    if (!kw) return 'SKIP';
-                    const triggers = Array.from(document.querySelectorAll('button, [role="button"]'));
-                    const switcher = triggers.find(el => {
-                        const t = (el.innerText || el.getAttribute('aria-label') || '').toLowerCase();
-                        return t.includes('gemini') || t.includes('model') || t.includes('2.5') || t.includes('flash') || t.includes('pro') || t.includes('neon');
-                    });
-                    if (!switcher) return 'NO_SWITCHER';
-                    if ((switcher.innerText || '').toLowerCase().includes(kw)) return 'ALREADY_SELECTED';
-                    switcher.click();
-                    setTimeout(function() {
-                        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, li'));
-                        const target = items.find(el => (el.innerText || '').toLowerCase().includes(kw));
-                        if (target) target.click();
-                    }, 350);
-                    return 'CLICKED';
+                    // Never touch the sidebar: a chat titled "Neon" or "Task" must not be clicked.
+                    const inPage = el => !el.closest('nav, conversations-list, bard-sidenav, side-navigation-v2, [data-test-id="conversation"], user-query, model-response');
+
+                    function clickTaskToggle() {
+                        const candidates = Array.from(document.querySelectorAll('button, [role="tab"], [role="button"], div, span')).filter(inPage);
+                        const taskBtn = candidates.find(el => {
+                            const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+                            if (txt !== 'task') return false;
+                            const rect = el.getBoundingClientRect();
+                            return rect.width > 20 && rect.height > 16 && rect.height < 80;
+                        });
+                        if (taskBtn) {
+                            const already = taskBtn.getAttribute('aria-selected') === 'true'
+                                || taskBtn.getAttribute('aria-pressed') === 'true';
+                            if (!already) {
+                                taskBtn.click();
+                            }
+                            return 'TASK_ON';
+                        }
+                        return 'TASK_NOT_FOUND';
+                    }
+
+                    // Step A: Select Gemini Neon model if needed
+                    if (kw) {
+                        const triggers = Array.from(document.querySelectorAll('button, [role="button"]')).filter(inPage);
+                        const switcher = triggers.find(el => {
+                            const t = (el.innerText || el.getAttribute('aria-label') || '').toLowerCase();
+                            return /\b(gemini|neon|model|flash|pro)\b/.test(t);
+                        });
+                        if (switcher && !(switcher.innerText || '').toLowerCase().includes(kw)) {
+                            switcher.click();
+                            setTimeout(function() {
+                                const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, li, div')).filter(inPage);
+                                const target = items.find(el => {
+                                    const t = (el.innerText || '').trim().toLowerCase();
+                                    return t.includes(kw) && t.length < 40;
+                                });
+                                if (target) target.click();
+                                setTimeout(clickTaskToggle, 450);
+                            }, 350);
+                            return 'SELECTING_MODEL_AND_TASK';
+                        }
+                    }
+
+                    // Step B: Model already active, ensure Task pill is ON
+                    return clickTaskToggle();
                 } catch (e) {
                     return 'ERR';
                 }
@@ -98,9 +191,6 @@ object JsOrchestratorEngine {
         """.trimIndent()
     }
 
-    /**
-     * Injects a prompt into the target AI WebView and clicks Send.
-     */
     fun buildSendPromptJs(promptText: String): String {
         val textJson = JSONObject.quote(promptText)
         return """
@@ -157,6 +247,8 @@ object JsOrchestratorEngine {
                 setTimeout(function() {
                     const btnSelectors = [
                         'button[data-testid="send-button"]',
+                        'button[aria-label="Send prompt"]',
+                        'button[aria-label="Send message"]',
                         'button[aria-label*="Send" i]',
                         'button[aria-label*="Submit" i]',
                         'button.send-button',
@@ -170,7 +262,7 @@ object JsOrchestratorEngine {
                         }
                     }
                     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-                }, 300);
+                }, 350);
 
                 return 'SENT';
             })();
@@ -178,35 +270,101 @@ object JsOrchestratorEngine {
     }
 
     /**
-     * Reads the latest assistant response text and streaming state from ChatGPT, Gemini, Claude, or DeepSeek.
-     * Returns JSON: { "count": N, "text": "...", "streaming": true/false }
+     * Reads the latest assistant reply cleanly across ChatGPT, Gemini, Claude, and DeepSeek.
+     * Uses exact stop-streaming button selectors to prevent false-positive infinite waiting.
      */
-    fun buildReadLatestResponseJs(engineIndex: Int): String {
+    fun buildReadLatestResponseJs(engineIndex: Int, promptAnchor: String = ""): String {
+        val anchorJson = JSONObject.quote(promptAnchor)
         return """
             (function() {
                 try {
+                    $TO_MARKDOWN_JS
                     const idx = $engineIndex;
-                    let nodes = [];
+                    const anchor = $anchorJson;
+                    let selectorList = [];
                     if (idx === 0) {
-                        nodes = Array.from(document.querySelectorAll('[data-message-author-role="assistant"], article[data-testid^="conversation-turn"] .markdown'));
+                        selectorList = [
+                            '[data-message-author-role="assistant"] .markdown',
+                            '[data-message-author-role="assistant"]',
+                            'article[data-turn="assistant"]',
+                            'article[data-testid^="conversation-turn"] .markdown',
+                            'div.markdown.prose',
+                            'div.markdown'
+                        ];
                     } else if (idx === 1) {
-                        nodes = Array.from(document.querySelectorAll('model-response, message-content, .model-response-text'));
+                        selectorList = [
+                            'model-response .markdown',
+                            'model-response message-content',
+                            'message-content',
+                            '.model-response-text',
+                            '.response-content'
+                        ];
                     } else if (idx === 2) {
-                        nodes = Array.from(document.querySelectorAll('.font-claude-message, [data-test-render-count] .grid, div[data-is-streaming]'));
+                        selectorList = [
+                            '.font-claude-message',
+                            '.font-claude-response',
+                            'div[data-is-streaming]',
+                            '.standard-markdown',
+                            '[data-testid="chat-message-content"]'
+                        ];
                     } else {
-                        nodes = Array.from(document.querySelectorAll('.ds-markdown, .markdown-body'));
+                        selectorList = ['.ds-markdown', '.markdown-body'];
                     }
 
-                    const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid="stop-button"]');
-                    const streaming = Boolean(stopBtn && stopBtn.offsetParent !== null);
+                    let nodes = [];
+                    for (const sel of selectorList) {
+                        const found = Array.from(document.querySelectorAll(sel)).filter(n => {
+                            const txt = (n.innerText || n.textContent || '').trim();
+                            return txt.length > 0;
+                        });
+                        if (found.length > 0) {
+                            nodes = found;
+                            break;
+                        }
+                    }
 
                     let latestText = '';
+                    let count = nodes.length;
                     if (nodes.length > 0) {
                         const last = nodes[nodes.length - 1];
-                        latestText = (last.innerText || last.textContent || '').trim();
+                        latestText = toMarkdown(last) || (last.innerText || '').trim();
                     }
+
+                    // Layer 2: Universal Prompt-Anchor Text Fallback (immune to CSS class renames!)
+                    if (!latestText && anchor && anchor.length >= 3) {
+                        const container = document.querySelector('main') || document.body;
+                        const fullText = (container ? container.innerText : '') || '';
+                        const pos = fullText.lastIndexOf(anchor);
+                        if (pos !== -1) {
+                            let after = fullText.slice(pos + anchor.length).trim();
+                            // Strip common bottom UI footer chrome
+                            const footers = [
+                                'Ask ChatGPT', 'Message ChatGPT', 'ChatGPT can make mistakes',
+                                'Ask Gemini', 'Enter a prompt here', 'Gemini can make mistakes',
+                                'Reply to Claude', 'How can Claude help', 'Claude can make mistakes',
+                                'Message DeepSeek'
+                            ];
+                            for (const f of footers) {
+                                const fi = after.lastIndexOf(f);
+                                if (fi !== -1 && fi > after.length - 160) {
+                                    after = after.slice(0, fi).trim();
+                                }
+                            }
+                            if (after.length > 0) {
+                                latestText = after;
+                                count = Math.max(count, 1);
+                            }
+                        }
+                    }
+
+                    const stopBtn = document.querySelector(
+                        'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"]'
+                    );
+                    const claudeStreaming = Boolean(document.querySelector('div[data-is-streaming="true"]'));
+                    const streaming = Boolean(stopBtn) || claudeStreaming;
+
                     return JSON.stringify({
-                        count: nodes.length,
+                        count: count,
                         text: latestText,
                         streaming: streaming
                     });
@@ -216,4 +374,141 @@ object JsOrchestratorEngine {
             })();
         """.trimIndent()
     }
+
+    /**
+     * Smart Watchdog diagnostic: inspects the live WebView DOM for login screens,
+     * Cloudflare/captcha blocks, rate-limit banners, or missing chat input boxes.
+     */
+    fun buildDiagnosePageJs(): String {
+        return """
+            (function() {
+                try {
+                    const url = (window.location.href || '').toLowerCase();
+                    const bodyText = (document.body ? document.body.innerText : '').slice(0, 2500).toLowerCase();
+
+                    const inputSelectors = [
+                        '#prompt-textarea',
+                        'div.ProseMirror[contenteditable="true"]',
+                        'rich-textarea div[contenteditable="true"]',
+                        'div.ql-editor[contenteditable="true"]',
+                        'textarea#chat-input',
+                        'textarea[placeholder]',
+                        'textarea',
+                        'div[contenteditable="true"][role="textbox"]',
+                        'div[contenteditable="true"]'
+                    ];
+                    let hasInput = false;
+                    for (const sel of inputSelectors) {
+                        if (document.querySelector(sel)) { hasInput = true; break; }
+                    }
+
+                    const hasCaptcha = Boolean(
+                        document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], #challenge-running')
+                    ) || bodyText.includes('verify you are human') || bodyText.includes('checking if the site connection is secure');
+
+                    const needsLogin = !hasInput && (
+                        url.includes('login') || url.includes('signin') || url.includes('auth') ||
+                        bodyText.includes('log in') || bodyText.includes('sign in') || bodyText.includes('welcome back')
+                    );
+
+                    // ChatGPT and Gemini show a working input box to guests, so an input alone
+                    // does not prove that the user is signed in.
+                    const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+                    const guest = Array.from(document.querySelectorAll(
+                        'a[href*="ServiceLogin"], a[href*="/auth/login"], [data-testid="login-button"], a, button'
+                    )).some(el => visible(el) && (
+                        el.matches('a[href*="ServiceLogin"], a[href*="/auth/login"], [data-testid="login-button"]') ||
+                        /^(log in|login|sign in)$/i.test((el.innerText || '').trim())
+                    ));
+
+                    const rateLimited = bodyText.includes("you've reached") ||
+                        bodyText.includes('usage limit') ||
+                        bodyText.includes('too many requests') ||
+                        bodyText.includes('limit reached');
+
+                    return JSON.stringify({
+                        hasInput: hasInput,
+                        hasCaptcha: hasCaptcha,
+                        needsLogin: needsLogin,
+                        guest: guest,
+                        rateLimited: rateLimited,
+                        url: url.slice(0, 120)
+                    });
+                } catch (e) {
+                    return JSON.stringify({ hasInput: false, hasCaptcha: false, needsLogin: false, rateLimited: false, url: '' });
+                }
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Lists the newest chats from Gemini's own sidebar. On phones the sidebar is only in the
+     * page while it is open, so the first call may open it and answer "OPENING"; call again.
+     */
+    fun buildListGeminiChatsJs(limit: Int): String = """
+        (function() {
+            try {
+                const seen = new Set();
+                const chats = [];
+                const nodes = document.querySelectorAll('[data-test-id="conversation"], a[href*="/app/"]');
+                for (const n of nodes) {
+                    const link = n.matches('a[href]') ? n : (n.querySelector('a[href*="/app/"]') || n.closest('a[href*="/app/"]'));
+                    const href = link ? link.href : '';
+                    let id = (href.match(/\/app\/([0-9a-f]{8,})/) || [])[1] || '';
+                    if (!id) id = ((n.getAttribute('jslog') || '').match(/c_([0-9a-f]{8,})/) || [])[1] || '';
+                    if (!id || seen.has(id)) continue;
+                    const titleEl = n.querySelector('.conversation-title') || n;
+                    const title = (titleEl.innerText || titleEl.textContent || '').trim().split('\n')[0].trim();
+                    if (!title) continue;
+                    seen.add(id);
+                    chats.push({ id: id, title: title, url: href || (location.origin + '/app/' + id) });
+                    if (chats.length >= $limit) break;
+                }
+                if (chats.length > 0) {
+                    if (window.__limeOpenedNav) {
+                        window.__limeOpenedNav = false;
+                        const b = document.querySelector('[data-test-id="side-nav-menu-button"]');
+                        if (b) b.click();
+                    }
+                    return JSON.stringify({ state: 'OK', chats: chats });
+                }
+                if (!window.__limeOpenedNav) {
+                    const menu = document.querySelector(
+                        '[data-test-id="side-nav-menu-button"], button[aria-label="Main menu"], button[aria-label*="menu" i]'
+                    );
+                    if (menu) {
+                        window.__limeOpenedNav = true;
+                        menu.click();
+                        return JSON.stringify({ state: 'OPENING', chats: [] });
+                    }
+                }
+                return JSON.stringify({ state: 'EMPTY', chats: [] });
+            } catch (e) {
+                return JSON.stringify({ state: 'EMPTY', chats: [] });
+            }
+        })();
+    """.trimIndent()
+
+    /** Reads every message currently loaded in the open Gemini conversation, oldest first. */
+    fun buildReadGeminiHistoryJs(): String = """
+        (function() {
+            try {
+                $TO_MARKDOWN_JS
+                const out = [];
+                for (const n of document.querySelectorAll('user-query, model-response')) {
+                    const isUser = n.tagName === 'USER-QUERY';
+                    const body = isUser
+                        ? (n.querySelector('.query-text') || n)
+                        : (n.querySelector('.markdown') || n.querySelector('message-content') || n);
+                    const text = isUser
+                        ? (Array.from(body.querySelectorAll('.query-text-line')).map(l => l.innerText.trim()).join('\n') || body.innerText || '').trim()
+                        : toMarkdown(body);
+                    if (text) out.push({ user: isUser, text: text });
+                }
+                return JSON.stringify({ url: location.href, messages: out });
+            } catch (e) {
+                return JSON.stringify({ url: '', messages: [] });
+            }
+        })();
+    """.trimIndent()
 }

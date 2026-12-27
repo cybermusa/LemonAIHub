@@ -1,17 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- System default phone font (no custom fontFamily applied) -->
-    <style name="Theme.LimeAI" parent="Theme.Material3.Light.NoActionBar">
-        <item name="colorPrimary">@color/lemon_primary</item>
-        <item name="colorPrimaryVariant">@color/lemon_primary_dark</item>
-        <item name="colorOnPrimary">@color/white</item>
-        <item name="colorSecondary">@color/lemon_primary_mid</item>
-        <item name="colorOnSecondary">@color/lemon_text_primary</item>
-        <item name="android:colorBackground">@color/lemon_bg</item>
-        <item name="colorSurface">@color/lemon_surface</item>
-        <item name="colorOnSurface">@color/lemon_text_primary</item>
-        <item name="android:statusBarColor">@color/lemon_soft_surface</item>
-        <item name="android:navigationBarColor">@color/lemon_surface</item>
-        <item name="android:windowLightStatusBar">true</item>
+    <style
+        name="Theme.LimeAI"
+        parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/button</item>
+        <item name="colorOnPrimary">@color/on_button</item>
+        <item name="colorSecondary">@color/ink</item>
+        <item name="colorOnSecondary">@color/on_button</item>
+        <item name="colorTertiary">@color/ink</item>
+        <item name="colorControlActivated">@color/ink</item>
+        <item name="colorError">@color/danger</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="colorSecondaryContainer">@color/surface</item>
+        <item name="colorOnSecondaryContainer">@color/ink</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="colorSurface">@color/bg</item>
+        <item name="colorOnSurface">@color/ink</item>
+        <item name="colorOnSurfaceVariant">@color/muted</item>
+        <item name="colorOutline">@color/muted</item>
+        <item name="colorSurfaceContainerHigh">@color/bg</item>
+        <item name="colorSurfaceContainerLow">@color/bg</item>
+        <item name="colorSurfaceContainerHighest">@color/line</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="fontFamily">@font/geist</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

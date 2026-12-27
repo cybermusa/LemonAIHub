@@ -15,56 +15,29 @@ import java.util.zip.ZipOutputStream
 
 object ZipPackager {
 
+    /** The full answer, kept next to the files. It is not part of the project itself. */
+    const val RESPONSE_FILE = "README_RESPONSE.md"
+
     data class PackagedZip(val file: File, val fileCount: Int)
 
-    private val codeBlockRegex = Regex("```([a-zA-Z0-9_+.-]*)\s*\n([\s\S]*?)```")
-    private val fileHeaderRegex = Regex("(?m)^(?://|#|<!--|/\*)?\s*(?:FILE|FILENAME|PATH)\s*:\s*([^\n*]+)")
-
-    /**
-     * Extracts code blocks from AI output and bundles them into a downloadable ZIP file.
-     * Also copies the ZIP to the public Downloads/LimeAI folder on Android 10+.
-     */
-    fun packageResponseToZip(context: Context, responseText: String): PackagedZip? {
-        val matches = codeBlockRegex.findAll(responseText).toList()
-        if (matches.isEmpty()) return null
-
+    /** Puts every code block of [responseText] into one ZIP. Returns null when there is no code. */
+    fun packageResponseToZip(context: Context, responseText: String, title: String): PackagedZip? {
+        val blocks = MarkdownText.parse(responseText).filterIsInstance<MarkdownText.Code>()
         val extractedFiles = linkedMapOf<String, String>()
-        matches.forEachIndexed { idx, match ->
-            val lang = match.groupValues[1].trim().lowercase(Locale.US)
-            val body = match.groupValues[2].trimEnd()
-            if (body.isBlank()) return@forEachIndexed
-
-            val headerMatch = fileHeaderRegex.find(body.lineSequence().take(3).joinToString("
-"))
-            val rawName = headerMatch?.groupValues?.get(1)?.trim()
-                ?.removeSuffix("-->")
-                ?.removeSuffix("*/")
-                ?.trim()
-
-            val fileName = if (!rawName.isNullOrBlank()) {
-                sanitizePath(rawName)
-            } else {
-                val ext = extensionForLanguage(lang)
-                "file_${idx + 1}.$ext"
-            }
-
-            val cleanBody = if (headerMatch != null) {
-                body.replaceFirst(headerMatch.value, "").trimStart('
-', '')
-            } else {
-                body
-            }
-
-            extractedFiles[fileName] = cleanBody
+        blocks.forEachIndexed { idx, block ->
+            if (block.body.isBlank()) return@forEachIndexed
+            val name = block.fileName?.let(::sanitizePath)
+                ?: "file_${idx + 1}.${extensionForLanguage(block.lang)}"
+            extractedFiles[name] = block.body
         }
 
         if (extractedFiles.isEmpty()) return null
-        extractedFiles["README_RESPONSE.md"] = responseText
+        extractedFiles[RESPONSE_FILE] = responseText
 
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "LimeAI")
         dir.mkdirs()
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val zipFile = File(dir, "LimeAI_Bundle_$stamp.zip")
+        val stamp = SimpleDateFormat("MMdd-HHmmss", Locale.US).format(Date())
+        val zipFile = File(dir, "${baseName(title)}-$stamp.zip")
 
         ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
             extractedFiles.forEach { (name, content) ->
@@ -74,30 +47,34 @@ object ZipPackager {
             }
         }
 
-        copyToPublicDownloads(context, zipFile)
         return PackagedZip(zipFile, extractedFiles.size)
     }
 
-    private fun copyToPublicDownloads(context: Context, sourceZip: File) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        try {
+    /** Copies the ZIP to Downloads/LimeAI. Android 9 and older are not supported. */
+    fun saveToDownloads(context: Context, sourceZip: File): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return try {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, sourceZip.name)
                 put(MediaStore.Downloads.MIME_TYPE, "application/zip")
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LimeAI")
             }
-            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    sourceZip.inputStream().use { input -> input.copyTo(out) }
-                }
-            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceZip.inputStream().use { input -> input.copyTo(out) }
+            } != null
         } catch (_: Exception) {
+            false
         }
     }
 
+    /** Turns "Build me a calculator!" into "Build-me-a-calculator". Works for every script. */
+    private fun baseName(title: String): String =
+        title.replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), "-").trim('-').take(32).trimEnd('-').ifBlank { "LimeAI" }
+
     private fun sanitizePath(path: String): String {
-        return path.replace("\", "/")
+        return path.replace('\\', '/')
             .split("/")
             .filter { it.isNotBlank() && it != "." && it != ".." }
             .joinToString("/")

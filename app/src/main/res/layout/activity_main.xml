@@ -1,408 +1,1276 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/rootContainer"
+<androidx.drawerlayout.widget.DrawerLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/drawerLayout"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@color/lemon_bg">
-
-    <!-- LAYER 1: Live 4-Engine WebView Layer (Always alive in RAM at full size) -->
-    <LinearLayout
-        android:id="@+id/engineLayer"
+    android:layout_height="match_parent">
+    <FrameLayout
+        android:id="@+id/rootContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/lemon_bg"
-        android:clickable="true"
-        android:focusable="true"
-        android:orientation="vertical">
-
-        <!-- Engine Overlay Top Bar (status bar inset applied dynamically in code) -->
+        android:background="@color/bg">
         <LinearLayout
-            android:id="@+id/engineTopBar"
+            android:id="@+id/engineLayer"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_topbar"
+            android:layout_height="match_parent"
             android:orientation="vertical"
-            android:paddingHorizontal="12dp"
-            android:paddingBottom="10dp">
-
-            <LinearLayout
+            android:background="@color/bg"
+            android:clickable="true"
+            android:focusable="true">
+            <FrameLayout
+                android:id="@+id/engineTopBar"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp">
                 <ImageButton
                     android:id="@+id/btnCloseEngines"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:src="@drawable/ic_back"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Back to Chat"
-                    android:src="@drawable/ic_back" />
-
+                    android:contentDescription="Back"
+                    android:scaleType="center"/>
                 <TextView
-                    android:layout_width="0dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:text="AI Engines (Login &amp; Live)"
-                    android:textColor="@color/lemon_text_primary"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
+                    android:text="AI accounts"
+                    android:textSize="16sp"
+                    android:textColor="@color/ink"
+                    app:fontFamily="@font/geist_medium"
+                    android:layout_gravity="center"/>
                 <ImageButton
                     android:id="@+id/btnEngineReload"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:src="@drawable/ic_refresh"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Reload Engine"
-                    android:src="@drawable/ic_refresh" />
-            </LinearLayout>
-
+                    android:contentDescription="Reload page"
+                    android:scaleType="center"
+                    android:layout_gravity="end"/>
+            </FrameLayout>
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
-                android:weightSum="4">
-
+                android:gravity="center_vertical"
+                android:layout_marginHorizontal="14dp"
+                android:layout_marginBottom="8dp"
+                android:padding="4dp"
+                android:background="@drawable/bg_segment_track">
                 <TextView
                     android:id="@+id/engineTab0"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_tab_active"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingHorizontal="4dp"
+                    android:layout_height="wrap_content"
                     android:text="ChatGPT"
-                    android:textColor="@color/white"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
+                    android:textSize="14sp"
+                    android:textColor="@color/ink"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:minHeight="40dp"
+                    android:maxLines="1"/>
                 <TextView
                     android:id="@+id/engineTab1"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginHorizontal="2dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_tab_inactive"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingHorizontal="4dp"
+                    android:layout_height="wrap_content"
                     android:text="Gemini"
-                    android:textColor="@color/lemon_text_primary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
+                    android:textSize="14sp"
+                    android:textColor="@color/ink"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:minHeight="40dp"
+                    android:maxLines="1"/>
                 <TextView
                     android:id="@+id/engineTab2"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginHorizontal="2dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_tab_inactive"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingHorizontal="4dp"
+                    android:layout_height="wrap_content"
                     android:text="Claude"
-                    android:textColor="@color/lemon_text_primary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
+                    android:textSize="14sp"
+                    android:textColor="@color/ink"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:minHeight="40dp"
+                    android:maxLines="1"/>
                 <TextView
                     android:id="@+id/engineTab3"
                     android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_tab_inactive"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingHorizontal="4dp"
-                    android:text="DeepSeek"
-                    android:textColor="@color/lemon_text_primary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <ProgressBar
-            android:id="@+id/engineProgress"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="3dp"
-            android:max="100"
-            android:progressTint="@color/lemon_primary"
-            android:visibility="gone" />
-
-        <FrameLayout
-            android:id="@+id/webViewContainer"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="@color/white" />
-    </LinearLayout>
-
-    <!-- LAYER 2: Clean Unified LimeAI Chat Screen (Primary User Interface) -->
-    <LinearLayout
-        android:id="@+id/chatLayer"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@color/lemon_bg"
-        android:clickable="true"
-        android:focusable="true"
-        android:orientation="vertical">
-
-        <!-- Clean Top App Bar (status bar inset applied dynamically in MainActivity) -->
-        <LinearLayout
-            android:id="@+id/chatTopBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_topbar"
-            android:orientation="vertical">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="56dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="16dp"
-                android:paddingEnd="8dp">
-
-                <LinearLayout
-                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:text="DeepSeek"
+                    android:textSize="14sp"
+                    android:textColor="@color/ink"
                     android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:id="@+id/tvAppName"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/app_name"
-                        android:textColor="@color/lemon_text_primary"
-                        android:textSize="19sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvModeSubtitle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Auto Team: ChatGPT -> Gemini -> Claude"
-                        android:textColor="@color/lemon_text_secondary"
-                        android:textSize="11sp" />
-                </LinearLayout>
-
-                <!-- Engine Status Pill (tap to open Login/Engines quickly) -->
-                <LinearLayout
-                    android:id="@+id/btnEnginePill"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginEnd="4dp"
-                    android:background="@drawable/bg_pill_status"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingHorizontal="10dp">
-
-                    <View
-                        android:id="@+id/dotEngines"
-                        android:layout_width="8dp"
-                        android:layout_height="8dp"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_dot_working" />
-
-                    <TextView
-                        android:id="@+id/tvEnginesCount"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="0/4 Live"
-                        android:textColor="@color/lemon_text_primary"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <!-- Three-Dot Menu -->
+                    android:gravity="center"
+                    android:minHeight="40dp"
+                    android:maxLines="1"/>
+            </LinearLayout>
+            <ProgressBar
+                android:id="@+id/engineProgress"
+                android:layout_width="match_parent"
+                android:layout_height="2dp"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:max="100"
+                android:progressTint="@color/ink"
+                android:visibility="invisible"/>
+            <FrameLayout
+                android:id="@+id/webViewContainer"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"/>
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/chatLayer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:background="@color/bg"
+            android:clickable="true"
+            android:focusable="true">
+            <FrameLayout
+                android:id="@+id/chatTopBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp">
                 <ImageButton
-                    android:id="@+id/btnMenu"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
+                    android:id="@+id/btnDrawer"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:src="@drawable/ic_menu"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Menu"
-                    android:src="@drawable/ic_more_vert" />
+                    android:contentDescription="Open menu"
+                    android:scaleType="center"/>
+                <TextView
+                    android:id="@+id/btnMode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Team"
+                    android:textSize="16sp"
+                    android:textColor="@color/ink"
+                    app:fontFamily="@font/geist_medium"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:minHeight="46dp"
+                    android:paddingHorizontal="16dp"
+                    android:drawableEnd="@drawable/ic_down"
+                    android:drawablePadding="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"/>
+                <ImageButton
+                    android:id="@+id/btnNewChat"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:src="@drawable/ic_edit"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="New chat"
+                    android:scaleType="center"
+                    android:layout_gravity="end"/>
+            </FrameLayout>
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvChat"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:paddingHorizontal="24dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="16dp"
+                    android:clipToPadding="false"/>
+                <androidx.core.widget.NestedScrollView
+                    android:id="@+id/emptyState"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:fillViewport="true">
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="24dp"
+                        android:paddingBottom="12dp">
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:orientation="vertical"
+                            android:layout_weight="1"
+                            android:gravity="center_vertical"
+                            android:minHeight="180dp">
+                            <ImageView
+                                android:layout_width="36dp"
+                                android:layout_height="36dp"
+                                android:src="@drawable/ic_logo"
+                                android:importantForAccessibility="no"/>
+                            <TextView
+                                android:id="@+id/tvGreeting"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="Hello"
+                                android:textSize="32sp"
+                                android:textColor="@color/ink"
+                                app:fontFamily="@font/geist_medium"
+                                android:layout_marginTop="18dp"
+                                android:letterSpacing="-0.03"/>
+                        </LinearLayout>
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/line"/>
+                        <LinearLayout
+                            android:id="@+id/cardApp"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="50dp"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:text="Build an app"
+                                android:textSize="16sp"
+                                android:textColor="@color/ink"
+                                android:layout_weight="1"/>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/line"/>
+                        <LinearLayout
+                            android:id="@+id/cardWeb"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="50dp"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:text="Create a website"
+                                android:textSize="16sp"
+                                android:textColor="@color/ink"
+                                android:layout_weight="1"/>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/line"/>
+                        <LinearLayout
+                            android:id="@+id/cardScript"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="50dp"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:text="Write a video script"
+                                android:textSize="16sp"
+                                android:textColor="@color/ink"
+                                android:layout_weight="1"/>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/line"/>
+                        <LinearLayout
+                            android:id="@+id/cardFix"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="50dp"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:text="Fix my code"
+                                android:textSize="16sp"
+                                android:textColor="@color/ink"
+                                android:layout_weight="1"/>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                    </LinearLayout>
+                </androidx.core.widget.NestedScrollView>
+            </FrameLayout>
+            <LinearLayout
+                android:id="@+id/inputBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:layout_marginHorizontal="14dp"
+                android:layout_marginTop="6dp"
+                android:layout_marginBottom="14dp"
+                android:background="@drawable/bg_input"
+                android:padding="7dp">
+                <HorizontalScrollView
+                    android:id="@+id/attachmentScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:scrollbars="none"
+                    android:layout_marginHorizontal="8dp"
+                    android:layout_marginTop="6dp"
+                    android:visibility="gone">
+                    <LinearLayout
+                        android:id="@+id/attachmentChipContainer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"/>
+                </HorizontalScrollView>
+                <EditText
+                    android:id="@+id/etPrompt"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="Message LimeAI"
+                    android:background="@null"
+                    android:inputType="textMultiLine|textCapSentences"
+                    android:maxLines="6"
+                    android:paddingHorizontal="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="6dp"
+                    android:textSize="16sp"
+                    android:textColor="@color/ink"
+                    android:textColorHint="@color/muted"
+                    android:importantForAutofill="no"/>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <ImageButton
+                        android:id="@+id/btnAttach"
+                        android:layout_width="46dp"
+                        android:layout_height="46dp"
+                        android:src="@drawable/ic_plus"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Attach files"
+                        android:scaleType="center"/>
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1"/>
+                    <ImageButton
+                        android:id="@+id/btnMic"
+                        android:layout_width="46dp"
+                        android:layout_height="46dp"
+                        android:src="@drawable/ic_mic"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Voice input"
+                        android:scaleType="center"/>
+                    <ImageButton
+                        android:id="@+id/btnSend"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:src="@drawable/ic_send"
+                        android:background="@drawable/bg_button_circle"
+                        android:contentDescription="Send"
+                        android:scaleType="center"
+                        android:layout_marginStart="4dp"
+                        android:layout_marginEnd="2dp"/>
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
-
-        <!-- Active Pipeline Status Banner (visible while AIs are collaborating) -->
         <LinearLayout
-            android:id="@+id/pipelineBanner"
+            android:id="@+id/settingsLayer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:background="@color/bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:visibility="gone">
+            <FrameLayout
+                android:id="@+id/settingsTopBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp">
+                <ImageButton
+                    android:id="@+id/btnCloseSettings"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:src="@drawable/ic_back"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Back"
+                    android:scaleType="center"/>
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Settings"
+                    android:textSize="16sp"
+                    android:textColor="@color/ink"
+                    app:fontFamily="@font/geist_medium"
+                    android:layout_gravity="center"/>
+            </FrameLayout>
+            <ScrollView
+                android:id="@+id/settingsScroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="18dp"
+                    android:paddingBottom="28dp">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Appearance"
+                        android:textSize="13sp"
+                        android:textColor="@color/muted"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginTop="20dp"
+                        android:layout_marginBottom="8dp"/>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:padding="4dp"
+                        android:background="@drawable/bg_segment_track">
+                        <TextView
+                            android:id="@+id/themeSystem"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:text="System"
+                            android:textSize="14sp"
+                            android:textColor="@color/ink"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:minHeight="40dp"
+                            android:maxLines="1"/>
+                        <TextView
+                            android:id="@+id/themeLight"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:text="Light"
+                            android:textSize="14sp"
+                            android:textColor="@color/ink"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:minHeight="40dp"
+                            android:maxLines="1"/>
+                        <TextView
+                            android:id="@+id/themeDark"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:text="Dark"
+                            android:textSize="14sp"
+                            android:textColor="@color/ink"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:minHeight="40dp"
+                            android:maxLines="1"/>
+                    </LinearLayout>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Work mode"
+                        android:textSize="13sp"
+                        android:textColor="@color/muted"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginTop="20dp"
+                        android:layout_marginBottom="8dp"/>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:background="@drawable/bg_group"
+                        android:paddingHorizontal="16dp"
+                        android:divider="@drawable/divider"
+                        android:showDividers="middle">
+                        <LinearLayout
+                            android:id="@+id/rowTeam"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Team"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="ChatGPT, Gemini and Claude together"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <View
+                                android:id="@+id/radioTeam"
+                                android:layout_width="20dp"
+                                android:layout_height="20dp"
+                                android:background="@drawable/bg_radio_off"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowSingle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Single AI"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvSingleAi"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Talk to one AI directly"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <View
+                                android:id="@+id/radioSingle"
+                                android:layout_width="20dp"
+                                android:layout_height="20dp"
+                                android:background="@drawable/bg_radio_off"/>
+                        </LinearLayout>
+                    </LinearLayout>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="AI accounts"
+                        android:textSize="13sp"
+                        android:textColor="@color/muted"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginTop="20dp"
+                        android:layout_marginBottom="8dp"/>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:background="@drawable/bg_group"
+                        android:paddingHorizontal="16dp"
+                        android:divider="@drawable/divider"
+                        android:showDividers="middle">
+                        <LinearLayout
+                            android:id="@+id/rowAccount0"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="ChatGPT"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                            </LinearLayout>
+                            <TextView
+                                android:id="@+id/tvAccount0"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Checking"
+                                android:textSize="14sp"
+                                android:textColor="@color/muted"
+                                android:gravity="center"
+                                android:minHeight="30dp"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowAccount1"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Gemini"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                            </LinearLayout>
+                            <TextView
+                                android:id="@+id/tvAccount1"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Checking"
+                                android:textSize="14sp"
+                                android:textColor="@color/muted"
+                                android:gravity="center"
+                                android:minHeight="30dp"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowAccount2"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Claude"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                            </LinearLayout>
+                            <TextView
+                                android:id="@+id/tvAccount2"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Checking"
+                                android:textSize="14sp"
+                                android:textColor="@color/muted"
+                                android:gravity="center"
+                                android:minHeight="30dp"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowAccount3"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="DeepSeek"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                            </LinearLayout>
+                            <TextView
+                                android:id="@+id/tvAccount3"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Checking"
+                                android:textSize="14sp"
+                                android:textColor="@color/muted"
+                                android:gravity="center"
+                                android:minHeight="30dp"/>
+                        </LinearLayout>
+                    </LinearLayout>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="GitHub"
+                        android:textSize="13sp"
+                        android:textColor="@color/muted"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginTop="20dp"
+                        android:layout_marginBottom="8dp"/>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:background="@drawable/bg_group"
+                        android:paddingHorizontal="16dp"
+                        android:divider="@drawable/divider"
+                        android:showDividers="middle">
+                        <LinearLayout
+                            android:id="@+id/rowGitHub"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Account"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvGitHub"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Not connected"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowRepo"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Repository"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvRepo"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Not set"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                    </LinearLayout>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="General"
+                        android:textSize="13sp"
+                        android:textColor="@color/muted"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginTop="20dp"
+                        android:layout_marginBottom="8dp"/>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:background="@drawable/bg_group"
+                        android:paddingHorizontal="16dp"
+                        android:divider="@drawable/divider"
+                        android:showDividers="middle">
+                        <LinearLayout
+                            android:id="@+id/rowAutoSave"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Save ZIP automatically"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Downloads/LimeAI"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/swAutoSave"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:clickable="false"
+                                android:focusable="false"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Your name"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvName"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Not set"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowUpdate"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Check for updates"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvVersion"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Version"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowDeleteAll"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Delete all chats"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                    </LinearLayout>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Advanced"
+                        android:textSize="13sp"
+                        android:textColor="@color/muted"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginTop="20dp"
+                        android:layout_marginBottom="8dp"/>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:background="@drawable/bg_group"
+                        android:paddingHorizontal="16dp"
+                        android:divider="@drawable/divider"
+                        android:showDividers="middle">
+                        <LinearLayout
+                            android:id="@+id/rowModel"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Gemini model"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvModel"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Neon"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowUrls"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="AI web addresses"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Change or reset the links"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+            </ScrollView>
+        </LinearLayout>
+    </FrameLayout>
+    <LinearLayout
+        android:id="@+id/drawer"
+        android:layout_width="318dp"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:background="@color/bg"
+        android:layout_gravity="start"
+        android:clickable="true">
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@color/lemon_chip_bg"
-            android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="8dp"
-            android:visibility="gone">
-
-            <ProgressBar
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:layout_marginEnd="10dp"
-                android:indeterminateTint="@color/lemon_primary_dark" />
-
+            android:gravity="center_vertical"
+            android:paddingStart="22dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp">
+            <ImageView
+                android:layout_width="25dp"
+                android:layout_height="25dp"
+                android:src="@drawable/ic_logo"
+                android:importantForAccessibility="no"/>
             <TextView
-                android:id="@+id/tvPipelineStatus"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:text="LimeAI"
+                android:textSize="19sp"
+                android:textColor="@color/ink"
+                app:fontFamily="@font/geist_medium"
                 android:layout_weight="1"
-                android:text="Step 1/3: ChatGPT is planning..."
-                android:textColor="@color/lemon_text_primary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btnStopPipeline"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingHorizontal="8dp"
-                android:paddingVertical="4dp"
-                android:text="Stop"
-                android:textColor="@color/status_error"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:layout_marginStart="10dp"/>
+            <ImageButton
+                android:id="@+id/btnSearch"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:src="@drawable/ic_search"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Search chats"
+                android:scaleType="center"/>
         </LinearLayout>
-
-        <!-- Chat Messages List -->
-        <FrameLayout
+        <EditText
+            android:id="@+id/etSearch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Search chats"
+            android:inputType="text"
+            android:imeOptions="actionDone"
+            android:textSize="15sp"
+            android:textColor="@color/ink"
+            android:textColorHint="@color/muted"
+            android:background="@drawable/bg_segment_track"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="11dp"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginBottom="6dp"
+            android:importantForAutofill="no"
+            android:visibility="gone"/>
+        <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvChat"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:clipToPadding="false"
-                android:paddingHorizontal="12dp"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp" />
-
-            <!-- Clean Welcome State -->
             <LinearLayout
-                android:id="@+id/emptyState"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:gravity="center"
                 android:orientation="vertical"
-                android:padding="28dp">
-
+                android:paddingHorizontal="10dp"
+                android:paddingBottom="12dp">
                 <TextView
+                    android:id="@+id/drawerNewChat"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="New chat"
+                    android:textSize="16sp"
+                    android:textColor="@color/ink"
+                    android:gravity="center_vertical"
+                    android:minHeight="46dp"
+                    android:paddingHorizontal="12dp"
+                    android:drawableStart="@drawable/ic_edit_small"
+                    android:drawablePadding="14dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"/>
+                <TextView
+                    android:id="@+id/drawerAccounts"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="AI accounts"
+                    android:textSize="16sp"
+                    android:textColor="@color/ink"
+                    android:gravity="center_vertical"
+                    android:minHeight="46dp"
+                    android:paddingHorizontal="12dp"
+                    android:drawableStart="@drawable/ic_user"
+                    android:drawablePadding="14dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"/>
+                <TextView
+                    android:id="@+id/drawerSettings"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Settings"
+                    android:textSize="16sp"
+                    android:textColor="@color/ink"
+                    android:gravity="center_vertical"
+                    android:minHeight="46dp"
+                    android:paddingHorizontal="12dp"
+                    android:drawableStart="@drawable/ic_settings"
+                    android:drawablePadding="14dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"/>
+                <LinearLayout
+                    android:id="@+id/geminiSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_height="wrap_content"
+                            android:text="Recent in Gemini"
+                            android:textSize="13sp"
+                            android:textColor="@color/muted"
+                            android:paddingStart="12dp"
+                            android:paddingTop="18dp"
+                            android:paddingBottom="4dp"/>
+                        <TextView
+                            android:id="@+id/btnRefreshGemini"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Refresh"
+                            android:textSize="13sp"
+                            android:textColor="@color/ink"
+                            android:paddingHorizontal="12dp"
+                            android:paddingTop="18dp"
+                            android:paddingBottom="4dp"
+                            android:clickable="true"
+                            android:focusable="true"/>
+                    </LinearLayout>
+                    <LinearLayout
+                        android:id="@+id/geminiList"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"/>
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/tvHistoryHeader"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="LimeAI"
-                    android:textColor="@color/lemon_primary_dark"
-                    android:textSize="28sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center"
-                    android:text="ChatGPT plans, Gemini codes, Claude reviews &amp; auto-fixes, then delivers your ready ZIP right here."
-                    android:textColor="@color/lemon_text_secondary"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:id="@+id/btnOpenLoginHint"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:background="@drawable/bg_zip_card"
-                    android:paddingHorizontal="16dp"
-                    android:paddingVertical="10dp"
-                    android:text="Tap here to sign in to AI Engines first"
-                    android:textColor="@color/lemon_primary_dark"
+                    android:text="Team chats"
                     android:textSize="13sp"
-                    android:textStyle="bold" />
+                    android:textColor="@color/muted"
+                    android:paddingStart="12dp"
+                    android:paddingTop="18dp"
+                    android:paddingBottom="4dp"/>
+                <LinearLayout
+                    android:id="@+id/historyList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"/>
             </LinearLayout>
-        </FrameLayout>
-
-        <!-- Bottom Input Dock (navigation bar + keyboard inset applied dynamically) -->
+        </ScrollView>
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/line"/>
         <LinearLayout
-            android:id="@+id/bottomDock"
+            android:id="@+id/drawerProfile"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@color/lemon_soft_surface"
-            android:elevation="6dp"
-            android:orientation="vertical"
-            android:paddingHorizontal="12dp"
-            android:paddingTop="8dp"
-            android:paddingBottom="10dp">
-
-            <HorizontalScrollView
-                android:id="@+id/attachmentScroll"
-                android:layout_width="match_parent"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="22dp"
+            android:paddingVertical="14dp"
+            android:foreground="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true">
+            <TextView
+                android:id="@+id/tvInitial"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:textSize="14sp"
+                android:textColor="@color/on_button"
+                app:fontFamily="@font/geist_medium"
+                android:gravity="center"
+                android:background="@drawable/bg_button_circle"/>
+            <TextView
+                android:id="@+id/drawerName"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="6dp"
-                android:scrollbars="none"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:id="@+id/attachmentChipContainer"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal" />
-            </HorizontalScrollView>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_prompt_pill"
-                android:gravity="bottom"
-                android:orientation="horizontal"
-                android:paddingHorizontal="6dp"
-                android:paddingVertical="5dp">
-
-                <ImageButton
-                    android:id="@+id/btnAttach"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="@string/attach_files"
-                    android:src="@drawable/ic_attach" />
-
-                <EditText
-                    android:id="@+id/etPrompt"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="@android:color/transparent"
-                    android:hint="@string/prompt_hint"
-                    android:inputType="textMultiLine|textCapSentences"
-                    android:maxLines="5"
-                    android:minHeight="42dp"
-                    android:paddingHorizontal="6dp"
-                    android:paddingVertical="9dp"
-                    android:textColor="@color/lemon_text_primary"
-                    android:textColorHint="@color/lemon_text_hint"
-                    android:textSize="15sp" />
-
-                <ImageButton
-                    android:id="@+id/btnSend"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_send_circle"
-                    android:contentDescription="@string/send_prompt"
-                    android:padding="10dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_send" />
-            </LinearLayout>
+                android:text="Add your name"
+                android:textSize="15sp"
+                android:textColor="@color/ink"
+                android:layout_marginStart="12dp"/>
         </LinearLayout>
     </LinearLayout>
-</FrameLayout>
+</androidx.drawerlayout.widget.DrawerLayout>
