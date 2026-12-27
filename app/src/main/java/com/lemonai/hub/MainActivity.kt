@@ -53,6 +53,8 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
@@ -71,7 +73,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -130,6 +134,11 @@ class MainActivity : AppCompatActivity() {
     private val detour = BooleanArray(ENGINE_COUNT)
     private val hasFiles = BooleanArray(ENGINE_COUNT)
 
+    /** The chat that the page of Muse shows now, or empty when it shows the main one. */
+    private var museShows = ""
+    /** Where the page was before the last new chat was opened there. */
+    private var museBefore = ""
+
     /** What the Gemini page did not offer last time, so that the note is shown once. */
     private var geminiMissed: List<String> = emptyList()
     /** An upload that was allowed once: the chat and the repository. The next upload uses it up. */
@@ -150,6 +159,10 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var voice: VoiceInput
     private var textBeforeVoice = ""
+    /** The recorded pieces of speech that ChatGPT still has to write down, one after the other. */
+    private var voiceParts: Channel<File>? = null
+    private var voiceJob: Job? = null
+    private var voiceSends = false
     private var voiceWanted = false
     private var photoName = ""
 
@@ -204,7 +217,7 @@ class MainActivity : AppCompatActivity() {
             if (granted) request?.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request?.deny()
             if (voiceWanted) {
                 voiceWanted = false
-                if (granted) voice.start(settings.voiceLanguage) else askForMicrophone()
+                if (granted) listen() else askForMicrophone()
             }
         }
 
@@ -288,10 +301,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (voice.active) {
-            voice.cancel()
-            showVoice(null)
-        }
+        // What was understood so far stays in the box.
+        if (binding.rowSpeaking.isVisible) endVoice(keep = true)
     }
 
     override fun onPause() {
@@ -433,6 +444,10 @@ class MainActivity : AppCompatActivity() {
             userAgentString = USER_AGENT
         }
         cookies.setAcceptThirdPartyCookies(wv, true)
+        // Muse waits with its messages while it believes that nobody looks at its page.
+        if (i == EngineConfigStore.IDX_EXTRA && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(wv, JsOrchestratorEngine.STAY_AWAKE_JS, setOf("https://muse.ai", "https://*.muse.ai"))
+        }
         wv.webViewClient = engineClient(i)
         wv.webChromeClient = engineChromeClient(i)
         wv.setDownloadListener { url, userAgent, disposition, mimeType, _ ->
@@ -443,7 +458,8 @@ class MainActivity : AppCompatActivity() {
         loading[i] = true
         used[i] = false
         detour[i] = false
-        wv.loadUrl(pageOf(i))
+        if (i == EngineConfigStore.IDX_EXTRA) museShows = if (museHas(currentSession)) currentSession.id else ""
+        wv.loadUrl(pageOf(i).substringBefore('#'))
     }
 
     /** The address that belongs to the open chat. */
@@ -455,11 +471,18 @@ class MainActivity : AppCompatActivity() {
         used[i] = false
         detour[i] = false
         hasFiles[i] = false
+        if (i == EngineConfigStore.IDX_EXTRA) museShows = ""
         setEngineState(i, EngineState.LOADING)
         // The old page stays for a moment and would swallow a message that is typed too early.
         wv.evaluateJavascript("window.__limeOld = true", null)
         wv.loadUrl(url.substringBefore('#'))
     }
+
+    private fun placeOf(url: String) = url.substringBefore('#').trimEnd('/')
+
+    /** True when Muse has an address of its own for this chat. */
+    private fun museHas(session: ChatSession) =
+        placeOf(pageOf(EngineConfigStore.IDX_EXTRA, session)) != placeOf(engines[EngineConfigStore.IDX_EXTRA].url)
 
     /** The number of a chat in the address of its page, or null when the page shows no saved chat. */
     private fun chatIdIn(i: Int, url: String): String? = CHAT_IN_URL.getOrNull(i)?.find(url)?.groupValues?.get(1)
@@ -468,6 +491,8 @@ class MainActivity : AppCompatActivity() {
 
     /** True when page [i] already shows what [url] would open, so that nothing has to load. */
     private fun shows(i: Int, url: String): Boolean {
+        // A new chat of Muse is opened there with the first message. See [readyMuse].
+        if (i == EngineConfigStore.IDX_EXTRA) return !detour[i] && (!museHas(currentSession) || museShows == currentSession.id)
         val now = webViews[i]?.url.orEmpty()
         val wanted = chatIdIn(i, url)
         return !detour[i] && hostOf(now) == hostOf(url) && chatIdIn(i, now) == wanted && (wanted != null || !used[i])
@@ -712,7 +737,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupPromptBar() {
         binding.btnAttach.setOnClickListener { showAddMenu() }
-        binding.btnMic.setOnClickListener { if (voice.active) voice.finish() else startVoice() }
+        binding.btnMic.setOnClickListener { startVoice() }
+        binding.btnVoiceCancel.setOnClickListener { endVoice(keep = false) }
+        binding.btnVoiceStop.setOnClickListener { finishVoice(send = false) }
+        binding.btnVoiceSend.setOnClickListener { if (!busy()) finishVoice(send = true) }
         binding.btnSend.setOnClickListener { if (isRunning) stopTask() else sendFromPromptBar() }
         binding.cardApp.setOnClickListener { setPrompt("Build an Android app that ") }
         binding.cardWeb.setOnClickListener { setPrompt("Create a website for ") }
@@ -772,7 +800,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVoice() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            voice.start(settings.voiceLanguage)
+            listen()
         } else {
             voiceWanted = true
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -790,47 +818,110 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Shows [hint] in the box while the microphone is on, and null puts everything back. */
-    private fun showVoice(hint: String?) {
-        binding.etPrompt.hint = hint ?: "Message LimeAI"
-        binding.btnMic.setImageResource(if (hint == null) R.drawable.ic_mic else R.drawable.ic_mic_on)
-        binding.btnMic.setBackgroundResource(if (hint == null) R.drawable.bg_no_circle else R.drawable.bg_button_circle)
-        binding.btnMic.contentDescription = if (hint == null) "Voice input" else "Stop listening"
+    private fun listen() {
+        if (binding.rowSpeaking.isVisible) return
+        if (settings.voiceByChatGpt) voice.record() else voice.start(settings.voiceLanguage)
     }
 
-    private fun addSpoken(text: String) {
-        val all = if (textBeforeVoice.isEmpty()) text else "$textBeforeVoice $text"
-        binding.etPrompt.setText(all)
-        binding.etPrompt.setSelection(all.length)
+    /** While the user speaks, the buttons under the box are the ones for the voice. */
+    private fun showVoice(on: Boolean, writing: Boolean = false) {
+        binding.rowPrompt.isVisible = !on
+        binding.rowSpeaking.isVisible = on
+        binding.voiceWave.isVisible = !writing
+        binding.voiceWriting.isVisible = writing
+        binding.btnVoiceStop.isVisible = !writing
+        binding.btnVoiceSend.isVisible = !writing
+        binding.etPrompt.hint = if (on) "Listening" else "Message LimeAI"
     }
+
+    /** Stops the microphone. The last words can still be on their way after that. */
+    private fun finishVoice(send: Boolean) {
+        voiceSends = send
+        showVoice(on = true, writing = true)
+        voice.finish()
+    }
+
+    /** Ends it right away, with or without the words that have arrived. */
+    private fun endVoice(keep: Boolean) {
+        voice.cancel()
+        voiceJob?.cancel()
+        voiceParts?.close()
+        voiceParts = null
+        showVoice(on = false)
+        if (!keep) putText(textBeforeVoice)
+    }
+
+    private fun voiceIsDone(problem: String?) {
+        showVoice(on = false)
+        if (problem != null) toast(problem) else if (voiceSends && !isRunning) sendFromPromptBar()
+    }
+
+    /** The end of the text is always in view, however long it gets. */
+    private fun putText(text: String) {
+        binding.etPrompt.setText(text)
+        binding.etPrompt.setSelection(text.length)
+        binding.etPrompt.post { binding.etPrompt.run { bringPointIntoView(length()) } }
+    }
+
+    private fun addSpoken(before: String, text: String) = putText(listOf(before.trimEnd(), text.trim()).filter { it.isNotEmpty() }.joinToString(" "))
 
     private val voiceListener = object : VoiceInput.Listener {
-        override fun onStarted(recording: Boolean) {
-            textBeforeVoice = binding.etPrompt.text?.toString()?.trimEnd().orEmpty()
-            showVoice(if (recording) "Recording. Tap the microphone when you are done" else "Listening")
+        override fun onStarted() {
+            textBeforeVoice = binding.etPrompt.text?.toString().orEmpty()
+            voiceSends = false
+            binding.voiceWave.clear()
+            hideKeyboard()
+            showVoice(on = true)
+            if (settings.voiceByChatGpt) writeParts()
         }
 
-        override fun onText(text: String) = addSpoken(text)
+        override fun onLevel(level: Float) = binding.voiceWave.add(level)
+
+        override fun onText(text: String) = addSpoken(textBeforeVoice, text)
+
+        override fun onPart(file: File) {
+            voiceParts?.trySend(file)
+        }
 
         override fun onEnded(problem: String?) {
-            showVoice(null)
-            problem?.let(::toast)
+            val parts = voiceParts ?: return voiceIsDone(problem)
+            // [writeParts] ends when it has done the last one.
+            if (problem != null) toast(problem)
+            showVoice(on = true, writing = true)
+            parts.close()
         }
 
         override fun onUnavailable() {
-            showVoice(null)
-            if (settings.voiceByChatGpt) voice.record() else offerOtherVoice()
+            showVoice(on = false)
+            offerOtherVoice()
         }
+    }
 
-        override fun onRecording(file: File) {
-            showVoice("Writing it down")
-            mainScope.launch {
-                val text = writtenByChatGpt(file)
-                file.delete()
-                if (voice.active) return@launch
-                showVoice(null)
-                if (text.isNullOrBlank()) toast("ChatGPT could not write it down. Check that you are signed in to ChatGPT.") else addSpoken(text.trim())
+    private fun writeParts() {
+        val parts = Channel<File>(Channel.UNLIMITED)
+        voiceParts = parts
+        voiceJob = mainScope.launch {
+            var problem: String? = null
+            var any = false
+            for (file in parts) {
+                any = true
+                var o = writtenByChatGpt(file)
+                if (o?.optString("state") == "FAILED") o = writtenByChatGpt(file)
+                withContext(Dispatchers.IO) { file.delete() }
+                val text = o?.takeIf { it.optString("state") == "OK" }?.optString("text")
+                if (text != null) {
+                    if (text.isNotBlank()) addSpoken(binding.etPrompt.text?.toString().orEmpty(), text)
+                    continue
+                }
+                if (o?.optString("state") == "SIGNED_OUT") {
+                    voice.cancel()
+                    problem = "Sign in to ChatGPT under AI accounts first"
+                    break
+                }
+                problem = "ChatGPT could not write down a part (${o?.optString("code").orEmpty().ifEmpty { "no answer" }})"
             }
+            voiceParts = null
+            voiceIsDone(problem ?: if (any) null else "Did not hear anything")
         }
     }
 
@@ -850,19 +941,19 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("Use ChatGPT") { _, _ ->
                 settings.voiceByChatGpt = true
-                voice.record()
+                renderSettings()
+                listen()
             }
             .show()
     }
 
-    private suspend fun writtenByChatGpt(file: File): String? {
+    private suspend fun writtenByChatGpt(file: File): JSONObject? {
         val wv = webViews[EngineConfigStore.IDX_CHATGPT] ?: return null
         val b64 = withContext(Dispatchers.IO) { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }
         val id = UUID.randomUUID().toString()
-        wv.evaluateJavascript(JsOrchestratorEngine.buildInitFileTransferJs(id, file.name, "audio/mp4"), null)
+        wv.evaluateJavascript(JsOrchestratorEngine.buildInitFileTransferJs(id, file.name, SpeechFile.typeOf(file)), null)
         b64.chunked(256 * 1024).forEach { wv.evaluateJavascript(JsOrchestratorEngine.buildAppendChunkJs(id, it), null) }
         return pageJob(EngineConfigStore.IDX_CHATGPT, AccountJs.transcribe(id, settings.voiceLanguage.substringBefore('-')))
-            ?.takeIf { it.optString("state") == "OK" }?.optString("text")
     }
 
     private fun filePickerIntent(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -905,10 +996,7 @@ class MainActivity : AppCompatActivity() {
         stagedAttachments.clear()
         renderAttachmentChips()
         hideKeyboard()
-        if (voice.active) {
-            voice.cancel()
-            showVoice(null)
-        }
+        if (binding.rowSpeaking.isVisible) endVoice(keep = true)
         follow = true
 
         val names = files.joinToString(", ") { it.name }
@@ -998,7 +1086,7 @@ class MainActivity : AppCompatActivity() {
         val part = live
         taskJob?.cancel()
         if (part != null) webViews[part.engine]?.evaluateJavascript(JsOrchestratorEngine.buildStopJs(), null)
-        val text = part?.let { liveText(it).replace(Regex("!\\[[^\\]\\n]*]\\(pic:[^)]*\\)"), "").trim() }.orEmpty()
+        val text = part?.let { liveText(it).replace(Regex("!\\[[^\\]\\n]*]\\((?:pic|vid):[^)]*\\)"), "").trim() }.orEmpty()
         if (part == null || text.isEmpty()) addStatus("Stopped")
         else addMessage(ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = "${engines[part.engine].name}, stopped", engine = part.engine))
         live = null
@@ -1035,7 +1123,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Pictures are places without a picture until the answer is complete. */
     private fun liveText(l: LiveAnswer) =
-        PAGE_PICTURE.replace(l.text) { "![${it.groupValues[1]}](pic:${it.groupValues[3]})" }.replace(NEEDS_FIX_AT_START, "")
+        PAGE_PICTURE.replace(l.text) { "![${it.groupValues[1]}](pic:${it.groupValues[3]})" }
+            .let { t -> PAGE_VIDEO.replace(t) { "![${it.groupValues[1]}](vid:${it.groupValues[3]})" } }.replace(NEEDS_FIX_AT_START, "")
 
     private fun showLive() {
         val l = live ?: return
@@ -1185,6 +1274,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun addAnswer(text: String, zip: ZipPackager.PackagedZip?, summary: String, details: String, engine: Int = -1) {
+        mainScope.launch { tidyStorage() }
         val saved = zip != null && settings.autoSaveZip &&
             withContext(Dispatchers.IO) { ZipPackager.saveToDownloads(this@MainActivity, zip.file) }
         addMessage(
@@ -1295,7 +1385,9 @@ class MainActivity : AppCompatActivity() {
     private data class ResponseSnapshot(
         val count: Int = 0, val text: String = "", val streaming: Boolean = false, val next: List<String> = emptyList(),
         val asked: Int = 0, val after: Boolean = false, val guessed: Boolean = false,
-        val activity: List<String> = emptyList(), val ask: String = ""
+        val activity: List<String> = emptyList(), val ask: String = "",
+        /** WAIT or FAILED while the page has not got the message sent. */
+        val unsent: String = ""
     )
 
     private suspend fun evalJs(wv: WebView, script: String): String =
@@ -1332,7 +1424,7 @@ class MainActivity : AppCompatActivity() {
         fun list(key: String) = o.optJSONArray(key).let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
         return ResponseSnapshot(
             o.optInt("count"), o.optString("text"), o.optBoolean("streaming"), list("next"),
-            o.optInt("asked"), o.optBoolean("after"), o.optBoolean("guessed"), list("activity"), o.optString("ask")
+            o.optInt("asked"), o.optBoolean("after"), o.optBoolean("guessed"), list("activity"), o.optString("ask"), o.optString("unsent")
         )
     }
 
@@ -1353,8 +1445,53 @@ class MainActivity : AppCompatActivity() {
         else -> null
     }
 
+    private suspend fun readyPage(engine: Int): WebView? = if (engine == EngineConfigStore.IDX_EXTRA) readyMuse() else openPage(engine)
+
+    /** Muse opens with its main chat. Every chat of LimeAI gets a side chat of its own there. */
+    private suspend fun readyMuse(): WebView? {
+        val muse = EngineConfigStore.IDX_EXTRA
+        val session = currentSession
+        if (detour[muse]) load(muse, pageOf(muse))
+        if (museHas(session)) {
+            if (museShows != session.id || placeOf(webViews[muse]?.url.orEmpty()) != placeOf(pageOf(muse))) load(muse, pageOf(muse))
+            return openPage(muse)?.also { museShows = session.id }
+        }
+        if (museShows == session.id) return openPage(muse)
+        val spoke = session.messages.any { it.engine == muse }
+        val aside = pageOf(muse).endsWith(MUSE_ASIDE)
+        if (spoke && !aside) {
+            // From the time when everything went to the main chat. It goes on there.
+            if (museShows.isNotEmpty()) load(muse, engines[muse].url)
+            return openPage(muse)?.also { museShows = session.id }
+        }
+        var page = openPage(muse) ?: return null
+        setStepNote("Opening a new chat")
+        museBefore = page.url.orEmpty()
+        val run = UUID.randomUUID().toString()
+        var o = JSONObject()
+        for (tick in 0 until 100) {
+            o = evalJson(page, JsOrchestratorEngine.buildOpenNewChatJs(run)) ?: o
+            if (o.optString("state") in setOf("OK", "FAILED")) break
+            delay(250)
+        }
+        setStepNote("")
+        val opened = o.optString("state") == "OK"
+        if (opened) {
+            session.engineUrls[muse] = engines[muse].url + MUSE_ASIDE
+            if (aside && spoke) addStatus("Muse has no address for this chat, so it goes on in a new one there.")
+        } else {
+            if (museShows.isNotEmpty()) {
+                load(muse, engines[muse].url)
+                page = openPage(muse) ?: return null
+            }
+            addStatus("Muse did not open a new chat, so this goes to its main chat. (${o.optString("why").ifEmpty { "no answer" }})")
+        }
+        museShows = session.id
+        return page
+    }
+
     /** Waits until the page of the open chat can take a message. Says in the chat what is wrong if it cannot. */
-    private suspend fun readyPage(engine: Int): WebView? {
+    private suspend fun openPage(engine: Int): WebView? {
         if (!loading[engine] && !(chatIdIn(engine, webViews[engine]?.url.orEmpty()) == chatIdIn(engine, pageOf(engine)) && !detour[engine])) load(engine, pageOf(engine))
         var problems = 0
         for (tick in 0 until 80) {
@@ -1382,21 +1519,45 @@ class MainActivity : AppCompatActivity() {
         val page = readyPage(engine) ?: return null
         val anchor = anchorOf(prompt)
         val before = readSnapshot(page, engine, anchor)
+        val withFiles = hasFiles[engine]
         try {
             if (!deliver(engine, prompt, anchor, before)) return null
             rememberPage(engine)
             val wv = webViews[engine] ?: return null
-            val got = waitForReply(engine, wv, anchor, before) ?: return null
+            var got = waitForReply(engine, wv, anchor, before) ?: return null
+            if (got.stuck) {
+                // The message hangs. After loading the page again, it is either there or gone.
+                load(engine, wv.url.orEmpty())
+                if (engine == EngineConfigStore.IDX_EXTRA && museHas(currentSession)) museShows = currentSession.id
+                val fresh = readyPage(engine) ?: return null
+                var now = ResponseSnapshot()
+                var gone = 0
+                for (tick in 0 until 50) {
+                    delay(TICK_MS)
+                    now = readSnapshot(fresh, engine, anchor, before.asked)
+                    gone = if (now.asked > before.asked) 0 else gone + 1
+                    if (gone >= 12 || (gone == 0 && now.unsent.isEmpty())) break
+                }
+                val lost = gone > 0
+                // Only a message that is gone is sent again, and never without the files that came with it.
+                if (lost && !withFiles && !deliver(engine, prompt, anchor, now)) return null
+                val goesOn = if (lost) !withFiles else now.unsent.isEmpty()
+                if (goesOn) got = waitForReply(engine, fresh, anchor, if (lost) now else before) ?: return null
+                if (got.stuck) {
+                    reportProblem(engine, "could not send the message. Its own page says that it is still sending. Check your internet connection and try again.")
+                    return null
+                }
+            }
             // Pictures and suggested messages come in a moment after the last word.
             delay(900)
             val end = readSnapshot(wv, engine, anchor, before.asked)
             val whole = if (end.text.length >= got.text.length) end.text else got.text
-            if (got.ask.isNotEmpty()) return "${keepPictures(wv, whole)}\n\n${got.ask}".trim()
+            if (got.ask.isNotEmpty()) return "${keepPictures(wv, whole, prompt)}\n\n${got.ask}".trim()
             val next = end.next.filter { it !in whole }
             val buttons = if (next.isEmpty()) "" else next.joinToString("", "\n\n<Elicitations>", "</Elicitations>") {
                 "<Elicitation label=\"${it.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")}\"/>"
             }
-            return keepPictures(wv, whole) + buttons
+            return keepPictures(wv, whole, prompt) + buttons
         } finally {
             rememberPage(engine)
         }
@@ -1408,6 +1569,12 @@ class MainActivity : AppCompatActivity() {
         if (isDestroyed || !used[engine] || hostOf(url) != hostOf(engines[engine].url)) return
         val id = chatIdIn(engine, url)
         if (id == null && engine in ACCOUNT_ENGINES) return
+        // Without a side chat, or without an address for it, there is nothing to come back to.
+        if (engine == EngineConfigStore.IDX_EXTRA && (
+                museShows != currentSession.id || pageOf(engine) == engines[engine].url ||
+                    placeOf(url) in setOf(placeOf(museBefore), placeOf(engines[engine].url)) || UNSAVED_CHAT.containsMatchIn(placeOf(url))
+                )
+        ) return
         if (currentSession.engineUrls.getOrNull(engine) == url && currentSession.accountChats[engine] == id) return
         currentSession.engineUrls[engine] = url
         if (id != null) currentSession.accountChats[engine] = id
@@ -1453,46 +1620,107 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Saves the pictures of an answer on the phone and puts their names into the text. */
-    private suspend fun keepPictures(wv: WebView, text: String): String {
-        val ids = PAGE_PICTURE.findAll(text).map { it.groupValues[2] }.distinct().toList()
-        if (ids.isEmpty()) return text
+    private suspend fun keepPictures(wv: WebView, text: String, prompt: String): String {
+        val withVideos = keepVideos(wv, text, prompt)
+        val ids = PAGE_PICTURE.findAll(withVideos).map { it.groupValues[2] }.distinct().toList()
+        if (ids.isEmpty()) return withVideos
         setStepNote(if (ids.size == 1) "Loading a picture" else "Loading ${ids.size} pictures")
         val saved = mutableMapOf<String, String>()
-        withTimeoutOrNull(240_000) { ids.take(MAX_PICTURES).forEach { id -> pictureFrom(wv, id)?.let { saved[id] = it } } }
-        return PAGE_PICTURE.replace(text) { m ->
+        withTimeoutOrNull(240_000) {
+            ids.take(MAX_PICTURES).forEach { id ->
+                pictureFrom(wv, id)?.let { bytes -> withContext(Dispatchers.IO) { Pictures.save(this@MainActivity, bytes) } }?.let { saved[id] = it }
+            }
+        }
+        return PAGE_PICTURE.replace(withVideos) { m ->
             saved[m.groupValues[2]]?.let { "![${m.groupValues[1]}](pic:$it${m.groupValues[3]})" }.orEmpty()
         }.trim()
     }
 
-    private suspend fun pictureFrom(wv: WebView, id: String): String? {
+    /** Loads the videos of an answer right away, because their links stop working after a while. */
+    private suspend fun keepVideos(wv: WebView, text: String, prompt: String): String {
+        val sure = PAGE_VIDEO.findAll(text).map { it.groupValues[2] }.distinct().toList()
+        // Muse can show a video as a plain still. Then only opening it tells.
+        val muse = wv === webViews[EngineConfigStore.IDX_EXTRA] && sure.isEmpty() && VIDEO_WORDS.containsMatchIn("$text\n$prompt")
+        val maybe = if (muse) PAGE_PICTURE.findAll(text).map { it.groupValues[2] }.distinct().toList().takeLast(3) else emptyList()
+        if (sure.isEmpty() && maybe.isEmpty()) return text
+        setStepNote("Loading the video")
+        val saved = mutableMapOf<String, String>()
+        withTimeoutOrNull(300_000) { (sure + maybe).take(MAX_PICTURES).forEach { id -> videoFrom(wv, id, id in maybe)?.let { saved[id] = it } } }
+        setStepNote("")
+        fun put(m: MatchResult) = saved[m.groupValues[2]]?.let { "![${m.groupValues[1]}](vid:$it${m.groupValues[3]})" }
+        return PAGE_PICTURE.replace(PAGE_VIDEO.replace(text) { put(it) ?: ELSEWHERE }) { put(it) ?: it.value }.replace(Regex("\\n{3,}"), "\n\n").trim()
+    }
+
+    /** Returns the name to use in the text, or null when there is no video behind [id]. */
+    private suspend fun videoFrom(wv: WebView, id: String, maybe: Boolean): String? {
+        val still = if (maybe) null else pictureFrom(wv, id)
+        val state = grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = false, maybe = maybe) }
+        if (maybe && state.optString("state") != "OK") return null
+        val links = state.optJSONArray("links").let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
+        if (still == null && links.isEmpty() && state.optInt("size") == 0) return null
+        val name = Videos.newId()
+        val page = wv.url.orEmpty()
+        withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, page, links, still) }
+        if (maybe) pictureFrom(wv, id)?.let { withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, page, links, it) } }
+        if (links.isNotEmpty() && loadVideo(name) { if (it > 0) setStepNote("Loading the video, $it%") } != null) return name
+        val inPage = if (links.isEmpty()) grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = false) }
+        else grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = true) }
+        dataFrom(wv, id, inPage.optInt("size"))?.let { bytes ->
+            withContext(Dispatchers.IO) { Videos.save(applicationContext, name, bytes.inputStream()) }
+        }
+        return name
+    }
+
+    /** Gets the video from its links. Null when they do not work, or do not work any more. */
+    private suspend fun loadVideo(id: String, onPart: (Int) -> Unit): File? = withTimeoutOrNull(180_000) {
+        val scope = this
+        var shown = 0
+        withContext(Dispatchers.IO) {
+            Videos.download(applicationContext, id, USER_AGENT) { part ->
+                if (!scope.isActive) throw java.io.InterruptedIOException()
+                if (part >= shown + 5) {
+                    shown = part
+                    runOnUiThread { if (scope.isActive) onPart(part) }
+                }
+            }
+        }
+    }
+
+    private suspend fun grabState(wv: WebView, script: () -> String): JSONObject {
         var state = JSONObject()
         withTimeoutOrNull(60_000) {
             while (true) {
-                state = evalJson(wv, JsOrchestratorEngine.buildGrabPictureJs(id)) ?: state
+                state = evalJson(wv, script()) ?: state
                 if (state.optString("state") != "RUNNING") break
                 delay(250)
             }
         }
-        var best: ByteArray? = null
-        if (state.optString("state") == "OK") {
-            val data = StringBuilder()
-            val size = state.optInt("size")
-            while (data.length < size) {
-                val part = JSONTokener(evalJs(wv, JsOrchestratorEngine.buildReadPictureJs(id, data.length, data.length + 512 * 1024))).nextValue() as? String
-                if (part.isNullOrEmpty()) break
-                data.append(part)
-            }
-            best = withContext(Dispatchers.IO) {
-                try {
-                    Base64.decode(data.toString(), Base64.DEFAULT).takeIf { data.length == size && Pictures.size(it) != null }
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
+        return state
+    }
+
+    /** Reads what the page has got for number [id], piece by piece. */
+    private suspend fun dataFrom(wv: WebView, id: String, size: Int): ByteArray? {
+        if (size <= 0) return null
+        val data = StringBuilder(size)
+        while (data.length < size) {
+            val part = JSONTokener(evalJs(wv, JsOrchestratorEngine.buildReadPictureJs(id, data.length, data.length + 512 * 1024))).nextValue() as? String
+            if (part.isNullOrEmpty()) return null
+            data.append(part)
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                Base64.decode(data.toString(), Base64.DEFAULT)
+            } catch (_: IllegalArgumentException) {
+                null
             }
         }
+    }
+
+    private suspend fun pictureFrom(wv: WebView, id: String): ByteArray? {
+        val state = grabState(wv) { JsOrchestratorEngine.buildGrabPictureJs(id) }
+        val small = (if (state.optString("state") == "OK") dataFrom(wv, id, state.optInt("size")) else null)?.takeIf { Pictures.size(it) != null }
         val links = state.optJSONArray("all").let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
         val page = wv.url.orEmpty()
-        val small = best
         return withContext(Dispatchers.IO) {
             var picture = small
             // The page may only read its small copy, while the phone can load the big one.
@@ -1503,7 +1731,7 @@ class MainActivity : AppCompatActivity() {
                 if (size.first > (picture?.let(Pictures::size)?.first ?: 0)) picture = bytes
                 break
             }
-            picture?.let { Pictures.save(this@MainActivity, it) }
+            picture
         }
     }
 
@@ -1511,7 +1739,8 @@ class MainActivity : AppCompatActivity() {
     private fun anchorOf(prompt: String) =
         prompt.trim().lines().lastOrNull { it.isNotBlank() }?.trim()?.takeLast(35).orEmpty()
 
-    private data class Reply(val text: String = "", val ask: String = "") {
+    /** [stuck] when the page could not send the message. */
+    private data class Reply(val text: String = "", val ask: String = "", val stuck: Boolean = false) {
         val isEmpty get() = text.isBlank() && ask.isEmpty()
     }
 
@@ -1521,6 +1750,7 @@ class MainActivity : AppCompatActivity() {
         var activity = emptyList<String>()
         var same = 0
         var silent = 0
+        var unsent = 0
         forceNextStep = false
         repeat(MAX_TICKS) { tick ->
             delay(TICK_MS)
@@ -1540,6 +1770,16 @@ class MainActivity : AppCompatActivity() {
             if (forceNextStep) {
                 forceNextStep = false
                 return now.takeIf { !it.isEmpty }
+            }
+            if (snap.unsent.isNotEmpty() && now.isEmpty) {
+                if (unsent++ == 0) setStepNote("Sending")
+                if (unsent == NUDGE_TICKS || (snap.unsent == "FAILED" && unsent == 4)) evalJs(wv, JsOrchestratorEngine.buildNudgeJs())
+                if (unsent >= STUCK_TICKS) return Reply(stuck = true)
+                return@repeat
+            }
+            if (unsent > 0) {
+                unsent = 0
+                setStepNote("")
             }
             if (!now.isEmpty) {
                 silent = 0
@@ -1634,6 +1874,8 @@ class MainActivity : AppCompatActivity() {
             onOpenSite = ::showEngineLayer,
             onLiveDrawn = { if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() } },
             onSavePicture = ::savePicture,
+            onVideo = ::showVideo,
+            onSaveVideo = ::saveVideo,
             onWriteAnswer = { setPrompt("") }
         )
         // The list would keep the last tapped text in view and jump back to it while a task runs.
@@ -1654,7 +1896,9 @@ class MainActivity : AppCompatActivity() {
         val texts = sessions.flatMap { s -> s.messages.map { it.text } }
         mainScope.launch(Dispatchers.IO) {
             Pictures.prune(applicationContext, texts.asSequence())
-            File(cacheDir, "camera").listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
+            Videos.prune(applicationContext, texts.asSequence())
+            listOf("camera", "updates").flatMap { File(cacheDir, it).listFiles().orEmpty().toList() }.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
+            withContext(Dispatchers.Main) { tidyStorage() }
         }
         val open = sessions.firstOrNull { it.mode == settings.mode }
         currentSession = open ?: freshSession().also { sessions.add(0, it) }
@@ -1710,7 +1954,10 @@ class MainActivity : AppCompatActivity() {
         currentSession = session
         follow = true
         renderSession()
-        for (i in 0 until ENGINE_COUNT) if (!shows(i, pageOf(i))) load(i, pageOf(i))
+        for (i in 0 until ENGINE_COUNT) if (!shows(i, pageOf(i))) {
+            load(i, pageOf(i))
+            if (i == EngineConfigStore.IDX_EXTRA && museHas(session)) museShows = session.id
+        }
     }
 
     private fun startNewChat(project: Project? = null) {
@@ -2003,12 +2250,65 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
             } ?: return@launch
-            val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", copy.first)
-            val send = Intent(Intent.ACTION_SEND).setType(copy.second).putExtra(Intent.EXTRA_STREAM, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            send.clipData = ClipData.newRawUri("", uri)
-            startActivity(Intent.createChooser(send, "Save or share"))
+            share(copy.first, copy.second)
         }
+    }
+
+    /** Gives [action] the video, and loads it first if the phone does not have it any more. */
+    private fun withVideo(id: String, action: (File) -> Unit) {
+        Videos.file(this, id)?.let {
+            // The ones that were used last stay the longest.
+            it.setLastModified(System.currentTimeMillis())
+            action(it)
+            return
+        }
+        if (!Videos.hasLinks(this, id)) return videoIsGone(id)
+        var job: Job? = null
+        val wait = MaterialAlertDialogBuilder(this).setTitle("Loading the video").setMessage("One moment")
+            .setNegativeButton("Cancel", null).setOnDismissListener { job?.cancel() }.show()
+        job = mainScope.launch {
+            val file = loadVideo(id) { if (it > 0) wait.setMessage("$it%") }
+            job = null
+            wait.dismiss()
+            chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
+            if (file != null) {
+                tidyStorage(keep = file)
+                action(file)
+            } else videoIsGone(id)
+        }
+    }
+
+    private fun videoIsGone(id: String) {
+        val engine = currentSession.messages.firstOrNull { id in it.text }?.engine ?: -1
+        MaterialAlertDialogBuilder(this)
+            .setTitle("The video could not be loaded")
+            .setMessage("Check your internet connection. The link of the video may also have ended. It is still in the chat on the AI's own page.")
+            .setNegativeButton("Close", null)
+            .apply { if (engine >= 0) setPositiveButton("Open ${engines[engine].name}") { _, _ -> showEngineLayer(engine) } }
+            .show()
+    }
+
+    private fun showVideo(id: String, name: String) = withVideo(id) { file ->
+        VideoPlayer(this, file, name, onSave = { saveVideo(id) }, onShare = { shareVideo(file) }, onProblem = {
+            toast("This phone cannot play the video. Download it and try another player.")
+        }).show()
+    }
+
+    private fun saveVideo(id: String) = withVideo(id) { file ->
+        mainScope.launch {
+            val done = withContext(Dispatchers.IO) { Videos.saveToGallery(applicationContext, file) }
+            if (done != null) Toast.makeText(this@MainActivity, done, Toast.LENGTH_LONG).show() else shareVideo(file)
+        }
+    }
+
+    private fun shareVideo(file: File) = share(file, Videos.typeOf(file))
+
+    private fun share(file: File, type: String) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri("", uri)
+        startActivity(Intent.createChooser(send, "Save or share"))
     }
 
     private fun shareText(text: String) {
@@ -2424,6 +2724,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.rowVoice.setOnClickListener { chooseVoiceLanguage() }
+        binding.rowStorage.setOnClickListener { showStorage() }
         binding.rowUrls.setOnClickListener { editUrls() }
     }
 
@@ -2442,7 +2743,9 @@ class MainActivity : AppCompatActivity() {
         binding.tvAlways.text = always.sorted().joinToString("\n")
         binding.tvName.text = settings.userName.ifEmpty { "Not set" }
         binding.tvVersion.text = getString(R.string.version, BuildConfig.VERSION_NAME)
-        binding.tvVoice.text = VOICE_LANGUAGES.firstOrNull { it.second == settings.voiceLanguage }?.first
+        val language = VOICE_LANGUAGES.firstOrNull { it.second == settings.voiceLanguage }?.first ?: settings.voiceLanguage
+        binding.tvVoice.text = if (settings.voiceByChatGpt) getString(R.string.by_chatgpt, language) else language
+        renderStorage()
         binding.tvModel.text = settings.geminiModel.ifEmpty { "Gemini's own choice" }
     }
 
@@ -2469,6 +2772,79 @@ class MainActivity : AppCompatActivity() {
                 renderSettings()
             }
             .setNegativeButton("Cancel", null)
+            .setNeutralButton(if (settings.voiceByChatGpt) "Use the phone's service" else "Use ChatGPT") { _, _ ->
+                if (settings.voiceByChatGpt) {
+                    settings.voiceByChatGpt = false
+                    renderSettings()
+                } else offerChatGptVoice()
+            }
+            .show()
+    }
+
+    private fun offerChatGptVoice() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Let ChatGPT write it down?")
+            .setMessage("LimeAI then records your voice while you speak and sends the recording to your own ChatGPT account.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Use ChatGPT") { _, _ ->
+                settings.voiceByChatGpt = true
+                renderSettings()
+            }
+            .show()
+    }
+
+    private fun renderStorage() {
+        mainScope.launch {
+            val use = withContext(Dispatchers.IO) { Storage.measure(applicationContext) }
+            binding.tvStorage.text = getString(R.string.storage_use, Storage.text(use.media), Storage.text(Storage.LIMIT))
+        }
+    }
+
+    /** ZIP files that are in Downloads as well, or that no chat has any more. */
+    private fun spareZips(): Set<String> {
+        val zips = sessions.flatMap { it.messages }.filter { it.zipFile != null }
+        val only = zips.filter { !it.zipSaved }.mapNotNull { it.zipFile?.path }.toSet()
+        return zips.mapNotNull { it.zipFile?.path }.toSet() - only
+    }
+
+    private suspend fun tidyStorage(limit: Long = Storage.LIMIT, keep: File? = null) {
+        val spare = spareZips()
+        withContext(Dispatchers.IO) { Storage.tidy(applicationContext, spare, limit, keep) }
+    }
+
+    private fun showStorage() {
+        mainScope.launch {
+            val use = withContext(Dispatchers.IO) { Storage.measure(applicationContext) }
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Storage")
+                .setMessage(
+                    "Pictures: ${Storage.text(use.pictures)}\nVideos: ${Storage.text(use.videos)}\nZIP files: ${Storage.text(use.zips)}\n" +
+                        "Chats: ${Storage.text(use.chats)}\nThe pages of the AIs: ${Storage.text(use.sites)}\n\n" +
+                        "Pictures, videos and ZIP files together stay below ${Storage.text(Storage.LIMIT)}. After that the oldest pictures get smaller, " +
+                        "and the oldest videos and ZIP copies in the app are deleted. The text of your chats, your gallery and Downloads are never touched."
+                )
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Free up space") { _, _ -> freeSpace(use) }
+                .show()
+        }
+    }
+
+    private fun freeSpace(before: Storage.Use) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Free up space now?")
+            .setMessage("All pictures in the app get smaller, and videos and ZIP copies in the app are deleted. Download what you want to keep in full size first. Your chats and sign-ins stay.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Free up") { _, _ ->
+                webViews.firstOrNull { it != null }?.clearCache(true)
+                mainScope.launch {
+                    tidyStorage(limit = 0)
+                    delay(500)
+                    val now = withContext(Dispatchers.IO) { Storage.measure(applicationContext) }
+                    chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
+                    renderStorage()
+                    toast("${Storage.text(maxOf(0L, before.media + before.sites - now.media - now.sites))} freed")
+                }
+            }
             .show()
     }
 
@@ -3033,6 +3409,10 @@ class MainActivity : AppCompatActivity() {
 
         /** A picture as the page script writes it, with the size at the end. */
         val PAGE_PICTURE = Regex("!\\[([^\\]\\n]*)]\\(lime:(\\d+)( \"\\d+x\\d+\")?\\)")
+        val PAGE_VIDEO = Regex("!\\[([^\\]\\n]*)]\\(film:(\\d+)( \"\\d+x\\d+\")?\\)")
+        /** Shown when a video cannot be brought here. */
+        const val ELSEWHERE = "\n\n<LimeFrame/>\n\n"
+        val VIDEO_WORDS = Regex("\\b(?:video|reel|clip|movie|animation|mp4)s?\\b|ভিডিও|রিল|ক্লিপ", RegexOption.IGNORE_CASE)
         const val CHATS_SHOWN = 15
         const val MAX_ROUNDS = 3
         const val ACCOUNT_CHATS = 12
@@ -3058,6 +3438,13 @@ class MainActivity : AppCompatActivity() {
         const val MAX_FIXES = 5
         val FILE_NAME_IN_REPORT = Regex("[\\w.@()/-]+\\.\\w{1,10}")
         const val TICK_MS = 450L
+        /** After these the page is woken up, and later loaded again, when it does not get a message sent. */
+        const val NUDGE_TICKS = 25
+        const val STUCK_TICKS = 90
+        /** The address of a chat that has no number yet. */
+        val UNSAVED_CHAT = Regex("/(?:new|compose)$")
+        /** Marks a side chat of Muse that has no address of its own. */
+        const val MUSE_ASIDE = "#side"
         /** About half an hour. */
         const val MAX_TICKS = 4000
         const val ATTACHED = "[Attached: "

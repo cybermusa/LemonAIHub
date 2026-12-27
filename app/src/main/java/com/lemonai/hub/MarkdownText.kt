@@ -31,8 +31,8 @@ object MarkdownText {
     /** The AI asks back and waits. The answers have numbers, or boxes when [many] can be chosen. */
     data class Ask(val question: String, val options: List<String>, val many: Boolean) : Segment
 
-    /** [id] is a file of [Pictures]. The size is the one on the AI's page. */
-    data class Picture(val id: String, val alt: String, val width: Int, val height: Int)
+    /** [id] is a file of [Pictures], and of [Videos] if it is a [video]. The size is the one on the AI's page. */
+    data class Picture(val id: String, val alt: String, val width: Int, val height: Int, val video: Boolean = false)
     data class Gallery(val pictures: List<Picture>) : Segment
     data class Row(val picture: Picture, val body: List<Segment>) : Segment
     data class Form(val fields: List<Field>, val button: String) : Segment
@@ -40,7 +40,7 @@ object MarkdownText {
     enum class Kind { ONE, MANY, TEXT }
     data object Divider : Segment
 
-    /** A part of the answer that only works on the AI's own page, such as a video or a small app. */
+    /** A part of the answer that only works on the AI's own page, such as a small app. */
     data object Elsewhere : Segment
 
     private val fence = Regex("(?m)^[ \\t]*(`{3,})([\\w+#.-]*)[^\\n]*\\n([\\s\\S]*?)^[ \\t]*\\1[ \\t]*$")
@@ -83,7 +83,7 @@ object MarkdownText {
     private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>")
     private val fieldTag = Regex("<LimeField\\b($ATTRS)>([\\s\\S]*?)</LimeField>")
     private val formOption = Regex("<LimeOption\\b($ATTRS)/>")
-    private val picture = Regex("!\\[([^\\]\\n]*)]\\(pic:([0-9a-f]{40}|)(?: \"(\\d+)x(\\d+)\")?\\)")
+    private val picture = Regex("!\\[([^\\]\\n]*)]\\((pic|vid):([0-9a-f]{40}|)(?: \"(\\d+)x(\\d+)\")?\\)")
     private val anyTag = Regex("</?(?:$KNOWN)\\b$ATTRS/?>")
     private val rule = Regex("^\\s*(?:-{3,}|\\*{3,}|_{3,})\\s*$")
     private val tableLine = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(?:\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$")
@@ -124,7 +124,7 @@ object MarkdownText {
     private const val HIDDEN = '\u0002'
 
     private fun toPicture(m: MatchResult) =
-        Picture(m.groupValues[2], m.groupValues[1].trim(), m.groupValues[3].toIntOrNull() ?: 0, m.groupValues[4].toIntOrNull() ?: 0)
+        Picture(m.groupValues[3], m.groupValues[1].trim(), m.groupValues[4].toIntOrNull() ?: 0, m.groupValues[5].toIntOrNull() ?: 0, m.groupValues[2] == "vid")
 
     private fun toAsk(m: MatchResult): Ask {
         val a = attributes(m.groupValues[4])

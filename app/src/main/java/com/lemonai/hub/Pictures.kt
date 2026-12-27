@@ -14,6 +14,7 @@ import android.webkit.CookieManager
 import android.widget.ImageView
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -26,7 +27,7 @@ object Pictures {
     private const val KEEP_BYTES = 30 * 1024 * 1024
     private const val MAX_SIDE = 4096
     private val name = Regex("[0-9a-f]{40}")
-    private val inText = Regex("\\(pic:([0-9a-f]{40})")
+    private val inText = Regex("\\((?:pic|vid):([0-9a-f]{40})")
 
     private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -34,7 +35,7 @@ object Pictures {
     private val worker = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
 
-    private fun dir(context: Context) = File(context.filesDir, "pictures")
+    fun dir(context: Context) = File(context.filesDir, "pictures")
 
     fun file(context: Context, id: String): File? = if (name.matches(id)) File(dir(context), id).takeIf { it.exists() } else null
 
@@ -88,7 +89,20 @@ object Pictures {
     }
 
     /** Gets a picture that the page could not hand over. Each site only ever sees its own cookies. */
-    fun download(url: String, userAgent: String, referer: String): ByteArray? {
+    fun download(url: String, userAgent: String, referer: String): ByteArray? = open(url, userAgent, referer, "image/*") { input, _ ->
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+            if (out.size() > MAX_BYTES) return@open null
+        }
+        out.toByteArray()
+    }
+
+    /** Opens a link the way the page would and gives [read] its content and length. */
+    fun <T> open(url: String, userAgent: String, referer: String, accept: String, read: (InputStream, Long) -> T?): T? {
         var at = url
         return try {
             repeat(5) {
@@ -100,24 +114,14 @@ object Pictures {
                     c.readTimeout = 15_000
                     c.setRequestProperty("User-Agent", userAgent)
                     c.setRequestProperty("Referer", referer)
-                    c.setRequestProperty("Accept", "image/*")
+                    c.setRequestProperty("Accept", accept)
                     CookieManager.getInstance().getCookie(at)?.let { cookies -> c.setRequestProperty("Cookie", cookies) }
                     if (c.responseCode in 300..399) {
                         at = URL(URL(at), c.getHeaderField("Location") ?: return null).toString()
                         return@repeat
                     }
                     if (c.responseCode != 200) return null
-                    val out = ByteArrayOutputStream()
-                    c.inputStream.use { input ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            out.write(buffer, 0, n)
-                            if (out.size() > MAX_BYTES) return null
-                        }
-                    }
-                    return out.toByteArray()
+                    return c.inputStream.use { read(it, c.contentLengthLong) }
                 } finally {
                     c.disconnect()
                 }
@@ -160,6 +164,6 @@ object Pictures {
         val files = dir(context).listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L }.orEmpty()
         if (files.isEmpty()) return
         val used = texts.flatMap { t -> inText.findAll(t).map { it.groupValues[1] } }.toSet()
-        files.forEach { if (it.name !in used) it.delete() }
+        files.forEach { if (it.name.substringBefore('.') !in used) it.delete() }
     }
 }

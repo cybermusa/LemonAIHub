@@ -52,6 +52,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Answers appear while the AI writes them. Questions from the AI show their options. Deleting a chat can also remove it from the account. ChatGPT, Gemini and Claude list the 12 newest chats. New: Muse, camera, photos, files, connectors, voice input, and full size pictures with a download button."
+          body: "Videos from the AIs play in the app, with replay, download and share. Voice input writes the words while you speak, with a moving wave and buttons to discard, stop or send. Long messages scroll inside the box. Pictures, videos and files stay below 300 MB, see Storage in Settings. Every new chat with Muse opens a new chat there, and messages that hang are taken care of."
           files: release-apk/*.apk
           make_latest: true

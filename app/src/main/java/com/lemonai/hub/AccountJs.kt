@@ -37,15 +37,18 @@ object AccountJs {
             return JSON.stringify({ state: 'RUNNING' });
         };
         const token = async () => {
+            const known = window.__limeToken;
+            if (known && Date.now() - known.at < 300000) return known.value;
             const s = await get('/api/auth/session');
             if (!s.accessToken) throw new Error('SIGNED_OUT');
+            window.__limeToken = { value: s.accessToken, at: Date.now() };
             return s.accessToken;
         };
         const chatgpt = async (path, options) => {
             const key = await token();
             const o = options || {};
             o.headers = Object.assign({ Authorization: 'Bearer ' + key }, o.headers || {});
-            return get('/backend-api/' + path, o);
+            return get('/backend-api/' + path, o).catch(e => { if (e.message === 'H401') delete window.__limeToken; throw e; });
         };
         const claude = async (path, options) => {
             let all;

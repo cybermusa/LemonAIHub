@@ -421,7 +421,8 @@
                     android:hint="Message LimeAI"
                     android:background="@null"
                     android:inputType="textMultiLine|textCapSentences"
-                    android:maxLines="6"
+                    android:maxLines="7"
+                    android:scrollbars="vertical"
                     android:paddingHorizontal="14dp"
                     android:paddingTop="10dp"
                     android:paddingBottom="6dp"
@@ -430,6 +431,7 @@
                     android:textColorHint="@color/muted"
                     android:importantForAutofill="no"/>
                 <LinearLayout
+                    android:id="@+id/rowPrompt"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
@@ -463,6 +465,73 @@
                         android:contentDescription="Send"
                         android:scaleType="center"
                         android:layout_marginStart="4dp"
+                        android:layout_marginEnd="2dp"/>
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/rowSpeaking"
+                    android:keepScreenOn="true"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:visibility="gone">
+                    <ImageButton
+                        android:id="@+id/btnVoiceCancel"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:src="@drawable/ic_close"
+                        android:background="@drawable/bg_round"
+                        android:contentDescription="Discard what was said"
+                        android:scaleType="center"
+                        android:layout_marginStart="2dp"/>
+                    <FrameLayout
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginHorizontal="12dp"
+                        android:layout_weight="1">
+                        <com.lemonai.hub.VoiceWave
+                            android:id="@+id/voiceWave"
+                            android:layout_width="match_parent"
+                            android:layout_height="34dp"
+                            android:layout_gravity="center"/>
+                        <LinearLayout
+                            android:id="@+id/voiceWriting"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:layout_gravity="center"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:text="Writing it down"
+                                android:textColor="@color/muted"
+                                android:textSize="14sp"/>
+                            <com.lemonai.hub.PulseDots
+                                android:layout_width="34dp"
+                                android:layout_height="24dp"/>
+                        </LinearLayout>
+                    </FrameLayout>
+                    <ImageButton
+                        android:id="@+id/btnVoiceStop"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:src="@drawable/ic_stop"
+                        app:tint="@color/ink"
+                        android:background="@drawable/bg_round"
+                        android:contentDescription="Stop listening"
+                        android:scaleType="center"/>
+                    <ImageButton
+                        android:id="@+id/btnVoiceSend"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:src="@drawable/ic_send"
+                        android:background="@drawable/bg_button_circle"
+                        android:contentDescription="Send what was said"
+                        android:scaleType="center"
+                        android:layout_marginStart="8dp"
                         android:layout_marginEnd="2dp"/>
                 </LinearLayout>
             </LinearLayout>
@@ -1163,6 +1232,42 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:text="Bangla"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowStorage"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Storage"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvStorage"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text=""
                                     android:textSize="13sp"
                                     android:textColor="@color/muted"/>
                             </LinearLayout>

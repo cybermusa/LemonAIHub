@@ -4,6 +4,8 @@
     <string name="attachment_chip">%1$s  ×</string>
     <string name="chats_header">%1$s chats</string>
     <string name="account_header">Recent in %1$s</string>
+    <string name="by_chatgpt">%1$s, written down by ChatGPT</string>
+    <string name="storage_use">%1$s of %2$s used by pictures, videos and files</string>
     <string name="connected_as">Connected as %1$s</string>
     <string name="loading">Loading</string>
     <string name="choose_repo">Choose from my repositories</string>
