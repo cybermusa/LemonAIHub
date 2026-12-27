@@ -101,6 +101,106 @@ object JsOrchestratorEngine {
                 return block ? '\n\n' + t + '\n\n' : t.replace(/\n/g, ' ');
             }
 
+            // ---- videos. Many sites show only a still with a play sign until it is tapped.
+            const F = window.__limeFilm = window.__limeFilm || (() => {
+                const isVideo = u => typeof u === 'string' && /^(https:|blob:)/.test(u) && u.length < 6000 && (/\.(mp4|webm|mov|m4v)(?:$|[?#&\/])/i.test(u) || /^https:\/\/video[\w.-]*\.fbcdn\.net\//.test(u) || /[?&](?:mime|type)=video/i.test(u));
+                const own = v => Array.from(new Set([v.currentSrc, v.src].concat(Array.from(v.querySelectorAll('source')).map(s => s.src)).filter(u => /^(https:|blob:)/.test(u || ''))));
+                const path = u => { try { return new URL(u, location.href).pathname; } catch (e) { return u; } };
+                // The page's own data next to the still often has the address of the video.
+                const search = (data, still) => {
+                    const out = []; let steps = 0; const seen = new Set();
+                    const walk = (o, key, depth) => {
+                        if (steps++ > 4000 || o === null || o === undefined) return { near: false, found: [] };
+                        if (typeof o === 'string') {
+                            const video = isVideo(o) || (/^(https:|blob:)/.test(o) && /video|playable|stream/i.test(key) && !/thumb|poster|image|preview_?(?:url|image)|cover/i.test(key) && !/\.(png|jpe?g|webp|gif|svg|js|css|html?)(?:$|\?)/i.test(o));
+                            const hit = video ? [{ url: o, rank: /hd|original|download|1080|source/i.test(key) ? 2 : /sd|low|preview/i.test(key) ? 0 : 1, near: false }] : [];
+                            out.push(...hit);
+                            return { near: Boolean(still) && /^(https:|blob:|data:)/.test(o) && path(o) === still, found: hit };
+                        }
+                        if (typeof o !== 'object' || depth > 7 || seen.has(o) || o.nodeType || o === window) return { near: false, found: [] };
+                        seen.add(o);
+                        let near = false, found = [];
+                        for (const k of Object.keys(o).slice(0, 80)) {
+                            if (/^(_owner|_store|return|child|sibling|stateNode|alternate|ref)$/.test(k)) continue;
+                            let v; try { v = o[k]; } catch (e) { continue; }
+                            const r = walk(v, Array.isArray(o) ? key : k, depth + 1);
+                            near = near || r.near; found = found.concat(r.found);
+                        }
+                        // Only the smallest object with both of them says that they belong together.
+                        if (near && found.length) { found.forEach(h => { h.near = true; }); return { near: false, found: [] }; }
+                        return { near: near, found: found };
+                    };
+                    walk(data, '', 0);
+                    return out;
+                };
+                const tile = n => {
+                    const r = n.getBoundingClientRect(); let t = n;
+                    for (let e = n.parentElement; e && e !== document.body; e = e.parentElement) {
+                        const q = e.getBoundingClientRect();
+                        if (q.width > r.width * 1.25 + 16 || q.height > r.height * 1.25 + 40) break;
+                        t = e;
+                    }
+                    return t;
+                };
+                const cache = new WeakMap();
+                const links = n => {
+                    const src = n.currentSrc || n.src || n.poster || '', was = cache.get(n);
+                    if (was && was.src === src && (was.list.length || Date.now() - was.at < 3000)) return was.list;
+                    const box = tile(n), still = src || n.poster ? path(n.poster || src) : '';
+                    let list = Array.from(box.querySelectorAll('a[href]')).concat(n.closest('a[href]') || []).map(a => a.href).filter(isVideo);
+                    const key = Object.keys(n).find(k => /^__react(?:Fiber|InternalInstance)\$/.test(k));
+                    let f = key ? n[key] : null, inside = true;
+                    for (let i = 0; f && i < 40 && !list.length; i++, f = f.return) {
+                        const dom = f.stateNode && f.stateNode.nodeType === 1 ? f.stateNode : null;
+                        // Data from further up can belong to another part of the answer.
+                        inside = inside && i < 6 && (!dom || box.contains(dom));
+                        const hits = search(f.memoizedProps, still);
+                        const good = hits.some(h => h.near) ? hits.filter(h => h.near) : inside && new Set(hits.map(h => path(h.url))).size <= 3 ? hits : [];
+                        list = good.sort((a, b) => b.rank - a.rank).map(h => h.url);
+                    }
+                    list = Array.from(new Set(list));
+                    cache.set(n, { src: src, list: list, at: Date.now() });
+                    return list;
+                };
+                const playSign = n => {
+                    const box = tile(n), r = n.getBoundingClientRect();
+                    for (const e of [box].concat(Array.from(box.querySelectorAll('*')).slice(0, 60))) {
+                        const name = [e.getAttribute('aria-label'), e.getAttribute('title')].join(' ');
+                        if (/\bplay(?:back)?\b|\bwatch\b|\bvideo\b|ভিডিও/i.test(name) || /\bvideo\b|play-?(?:button|icon)/i.test((e.getAttribute('data-testid') || '').replace(/_/g, '-'))) return true;
+                        const t = e.children.length ? '' : (e.textContent || '').trim();
+                        if (/^\d{1,2}:\d{2}$/.test(t) || /^play_(arrow|circle)/.test(t) || /\.(mp4|mov|webm|m4v)$/i.test(t) || /\.(mp4|mov|webm|m4v)$/i.test(e.getAttribute('alt') || '')) return true;
+                        if (e.tagName.toUpperCase() === 'SVG' && e !== n) {
+                            const q = e.getBoundingClientRect();
+                            if (q.width >= 12 && q.width < r.width * 0.5 && Math.abs(q.x + q.width / 2 - r.x - r.width / 2) < r.width * 0.08 && Math.abs(q.y + q.height / 2 - r.y - r.height / 2) < r.height * 0.08) return true;
+                        }
+                    }
+                    return false;
+                };
+                return { isVideo: isVideo, own: own, tile: tile, links: links, playSign: playSign };
+            })();
+            const nameOf = n => (n.getAttribute('alt') || n.getAttribute('aria-label') || '').replace(/[\[\]()"\n<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+            function film(video, still) {
+                const el = still || video, src = still ? still.currentSrc || still.src || '' : video.poster || '';
+                if (drawn.has(video || el) || drawn.has(src || el)) return '';
+                drawn.add(video || el).add(src || el);
+                const r = el.getBoundingClientRect();
+                let id = Object.keys(pics).find(k => pics[k].film && (pics[k].el === el || (src && pics[k].src === src)));
+                if (!id) { id = String(Object.keys(pics).length + 1); pics[id] = { film: true }; }
+                Object.assign(pics[id], { el: el, src: src, video: video });
+                return '\n\n![' + nameOf(el) + '](film:' + id + ' "' + Math.round(r.width) + 'x' + Math.round(r.height) + '")\n\n';
+            }
+            /** A VIDEO, or an IMG that stands for one. Returns null for anything else. */
+            function filmIn(n) {
+                const r = n.getBoundingClientRect();
+                if (n.tagName === 'VIDEO') {
+                    const still = Array.from(F.tile(n).querySelectorAll('img')).find(i => i.getBoundingClientRect().width > r.width * 0.7 && (i.currentSrc || i.src));
+                    return r.width >= 80 && r.height >= 60 ? film(n, still) : '';
+                }
+                if (n.tagName !== 'IMG' || r.width < 80 || r.height < 60) return null;
+                const video = F.tile(n).querySelector('video');
+                return video || F.links(n).length || F.playSign(n) ? film(video, n) : null;
+            }
+
             // ---- pictures. Only a number goes into the text, and the app fetches the picture by it.
             function picture(n, least) {
                 const tag = n.tagName.toUpperCase();
@@ -111,16 +211,17 @@ object JsOrchestratorEngine {
                 const r = n.getBoundingClientRect();
                 const w = Math.round(r.width), h = Math.round(r.height);
                 if (w < least || h < least) return '';
+                const video = filmIn(n);
+                if (video !== null) return video;
                 const key = src || n;
                 if (drawn.has(key)) return '';
                 drawn.add(key);
-                let id = Object.keys(pics).find(k => src ? pics[k].src === src : pics[k].el === n);
+                let id = Object.keys(pics).find(k => !pics[k].film && (src ? pics[k].src === src : pics[k].el === n));
                 if (!id) { id = String(Object.keys(pics).length + 1); pics[id] = { src: src }; }
                 pics[id].el = n;
-                const alt = (n.getAttribute('alt') || n.getAttribute('aria-label') || '').replace(/[\[\]()"\n<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-                return '\n\n![' + alt + '](lime:' + id + ' "' + w + 'x' + h + '")\n\n';
+                return '\n\n![' + nameOf(n) + '](lime:' + id + ' "' + w + 'x' + h + '")\n\n';
             }
-            const pictures = (n, least) => Array.from(n.querySelectorAll('img,canvas')).map(e => shown(e) ? picture(e, least) : '').join('');
+            const pictures = (n, least) => Array.from(n.querySelectorAll('img,canvas,video')).map(e => !shown(e) ? '' : e.tagName === 'VIDEO' ? filmIn(e) : picture(e, least)).join('');
 
             // ---- buttons and forms
             const CHROME = /^(copy|copied|copy code|edit|download|run|share|retry|regenerate|expand|collapse|show more|show less|sources?|read aloud|more|preview|code|save|undo|like|dislike)$/i;
@@ -240,7 +341,8 @@ object JsOrchestratorEngine {
                 if (n.getAttribute('aria-hidden') === 'true') return tag === 'SVG' ? '' : pictures(n, 100);
                 if (tag === 'IMG') return picture(n, 40);
                 if (tag === 'SVG' || tag === 'CANVAS') return picture(n, 100);
-                if (/^(IFRAME|VIDEO|AUDIO|OBJECT|EMBED)$/.test(tag)) {
+                if (tag === 'VIDEO') return filmIn(n);
+                if (/^(IFRAME|AUDIO|OBJECT|EMBED)$/.test(tag)) {
                     const r = n.getBoundingClientRect();
                     return tag === 'AUDIO' || (r.width >= 100 && r.height >= 60) ? '\n\n<LimeFrame/>\n\n' : '';
                 }
@@ -755,9 +857,9 @@ object JsOrchestratorEngine {
                     // Gemini keeps the pictures it makes next to the text, not in it.
                     if (last && idx === 1) {
                         const turn = last.closest('model-response, [data-test-id="model-response"]');
-                        const extra = turn ? Array.from(turn.querySelectorAll('generated-image, single-image, .attachment-container, image-carousel, .image-container')).filter(e => !last.contains(e) && !e.contains(last)) : [];
+                        const extra = turn ? Array.from(turn.querySelectorAll('generated-image, single-image, .attachment-container, image-carousel, .image-container, generated-video, video-player, video')).filter(e => !last.contains(e) && !e.contains(last)) : [];
                         for (const e of outermost(extra)) {
-                            const pic = (toMarkdown(e).match(/!\[[^\]]*\]\(lime:[^)]*\)/g) || []).filter(p => !latestText.includes(p));
+                            const pic = (toMarkdown(e).match(/!\[[^\]]*\]\((?:lime|film):[^)]*\)/g) || []).filter(p => !latestText.includes(p));
                             if (pic.length) latestText += '\n\n' + pic.join('\n\n');
                         }
                     }
@@ -962,6 +1064,88 @@ object JsOrchestratorEngine {
 
     fun buildReadPictureJs(id: String, from: Int, to: Int): String =
         "((window.__limePics || {})[${JSONObject.quote(id)}] || { data: '' }).data.slice($from, $to)"
+
+    /**
+     * Finds the video behind number [id]. "links" are its addresses. Only when there are none, or
+     * with [inPage], the page reads the video itself, and [buildReadPictureJs] gets it. With
+     * [maybe] it is not sure that there is a video at all.
+     */
+    fun buildGrabFilmJs(id: String, inPage: Boolean, maybe: Boolean = false): String {
+        val idJson = JSONObject.quote(id)
+        return """
+            (function() {
+                const id = $idJson, inPage = $inPage, maybe = $maybe;
+                const p = (window.__limePics || {})[id], F = window.__limeFilm;
+                if (!p || !F) return JSON.stringify({ state: 'FAILED', links: [], size: 0 });
+                const key = inPage ? 'inPage' : 'film';
+                const jobs = p.jobs = p.jobs || {};
+                const web = list => list.filter(u => /^https:/.test(u));
+                if (!jobs[key]) {
+                    const job = jobs[key] = { state: 'RUNNING', links: [], data: '' };
+                    const wait = ms => new Promise(ok => setTimeout(ok, ms));
+                    const label = e => (e.getAttribute('aria-label') || e.getAttribute('title') || e.innerText || '').trim();
+                    // Taps the still the way the user would, takes the address of the video that opens, and closes it again.
+                    const probe = async el => {
+                        const target = el.closest('button,a,[role="button"]') || el;
+                        if (target.tagName === 'A' && target.href && new URL(target.href, location.href).origin !== location.origin) return [];
+                        const videos = () => Array.from(document.querySelectorAll('video'));
+                        const before = new Map(videos().map(v => [v, F.own(v).join()]));
+                        const boxes = new Set(document.querySelectorAll('[role="dialog"],dialog'));
+                        const place = location.href, since = performance.now();
+                        const at = el.getBoundingClientRect();
+                        const spot = { bubbles: true, cancelable: true, composed: true, view: window, clientX: at.x + at.width / 2, clientY: at.y + at.height / 2, button: 0 };
+                        for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) (el.isConnected ? el : target).dispatchEvent(new (t[0] === 'p' ? PointerEvent : MouseEvent)(t, spot));
+                        (el.click ? el : target).click();
+                        let found = null, links = [];
+                        for (let i = 0; i < (maybe ? 18 : 40) && !links.length; i++) {
+                            await wait(200);
+                            found = videos().find(v => F.own(v).length && before.get(v) !== F.own(v).join()) || found;
+                            if (found) { found.muted = true; links = F.links(found).concat(F.own(found)); }
+                        }
+                        const loaded = performance.getEntriesByType('resource').filter(r => r.startTime >= since && F.isVideo(r.name) && !/[?&]byte(start|end)=/.test(r.name)).map(r => r.name);
+                        if (links.length || !maybe) links = links.concat(loaded);
+                        if (found) { try { found.pause(); } catch (e) {} }
+                        const box = Array.from(document.querySelectorAll('[role="dialog"],dialog')).filter(d => !boxes.has(d)).pop();
+                        if (box) {
+                            const close = Array.from(box.querySelectorAll('button,[role="button"]')).find(b => /^(close|back|dismiss|x|×)\b/i.test(label(b)) || /close/i.test(b.getAttribute('data-testid') || ''));
+                            if (close) close.click();
+                            await wait(300);
+                        }
+                        if (box ? box.isConnected : !found) {
+                            const esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+                            (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', esc));
+                            document.dispatchEvent(new KeyboardEvent('keyup', esc));
+                            await wait(200);
+                        }
+                        if (location.href !== place) { history.back(); await wait(400); }
+                        return links;
+                    };
+                    (async () => {
+                        let el = p.el;
+                        if (!el.isConnected && p.src) el = Array.from(document.images).find(i => (i.currentSrc || i.src) === p.src) || el;
+                        let all = inPage && jobs.film ? jobs.film.links.slice() : F.links(el).concat(p.video ? F.own(p.video) : []);
+                        if (!all.length && !inPage && el.isConnected) all = await probe(el);
+                        job.links = Array.from(new Set(all));
+                        if (!job.links.length) throw 0;
+                        // Only the page itself can read what it keeps in its memory.
+                        if (inPage || !web(job.links).length) for (const u of job.links) {
+                            try {
+                                const mine = /^blob:/.test(u) || new URL(u).origin === location.origin;
+                                const r = await fetch(u, { credentials: mine ? 'include' : 'omit' });
+                                const blob = r.ok ? await r.blob() : null;
+                                if (!blob || blob.size > 80e6 || blob.size < 1000 || /^(text|image|application\/json)/.test(blob.type)) continue;
+                                job.data = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(String(f.result).split(',')[1] || ''); f.onerror = no; f.readAsDataURL(blob); });
+                                break;
+                            } catch (e) {}
+                        }
+                        if (inPage && !job.data) throw 0;
+                    })().then(() => { p.data = job.data || p.data; job.state = 'OK'; }, () => { job.state = 'FAILED'; });
+                }
+                const job = jobs[key];
+                return JSON.stringify({ state: job.state, links: web(job.links), size: job.data.length });
+            })();
+        """.trimIndent()
+    }
 
     /**
      * Smart Watchdog diagnostic: inspects the live WebView DOM for login screens,

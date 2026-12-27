@@ -60,6 +60,8 @@ class ChatAdapter(
     private val onOpenSite: (Int) -> Unit,
     private val onLiveDrawn: () -> Unit,
     private val onSavePicture: (String) -> Unit,
+    private val onVideo: (String, String) -> Unit,
+    private val onSaveVideo: (String) -> Unit,
     private val onWriteAnswer: () -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -312,7 +314,8 @@ class ChatAdapter(
                 is MarkdownText.Row -> box.addView(LinearLayout(ctx).apply {
                     setPadding(0, dp(ctx, 10), 0, dp(ctx, 10))
                     val side = minOf(segment.picture.width.takeIf { it > 0 } ?: 110, 118)
-                    addView(picture(ctx, segment.picture, side, side))
+                    val view = picture(ctx, segment.picture, side, side)
+                    addView(if (segment.picture.video) withButtons(ctx, view, segment.picture) else view)
                     val text = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
                     addSegments(text, segment.body, mono, msg)
                     addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(ctx, 14) })
@@ -367,21 +370,29 @@ class ChatAdapter(
     private fun picture(ctx: Context, p: MarkdownText.Picture, width: Int, height: Int) = ImageView(ctx).apply {
         layoutParams = LinearLayout.LayoutParams(dp(ctx, width), dp(ctx, height))
         scaleType = ImageView.ScaleType.CENTER_CROP
-        contentDescription = p.alt.ifEmpty { "Picture" }
+        contentDescription = p.alt.ifEmpty { if (p.video) "Video" else "Picture" }
         setBackgroundResource(R.drawable.bg_picture)
         clipToOutline = true
         if (p.id.isEmpty()) return@apply
-        Pictures.show(this, p.id, if (width > 200) 1200 else 600)
-        setOnClickListener { onPicture(p.id, p.alt) }
+        Pictures.show(this, p.id, if (width > 150) 1200 else 600)
+        setOnClickListener { if (p.video) onVideo(p.id, p.alt) else onPicture(p.id, p.alt) }
     }
 
-    private fun withDownload(ctx: Context, picture: ImageView, id: String) = FrameLayout(ctx).apply {
+    /** Puts the buttons over a picture or a video that have the room for them. */
+    private fun withButtons(ctx: Context, picture: ImageView, p: MarkdownText.Picture) = FrameLayout(ctx).apply {
         addView(picture)
+        if (p.video) addView(ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_play)
+            setBackgroundResource(R.drawable.bg_over_picture)
+            scaleType = ImageView.ScaleType.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, FrameLayout.LayoutParams(dp(ctx, 56), dp(ctx, 56), Gravity.CENTER))
+        if (p.id.isEmpty() || picture.layoutParams.width < dp(ctx, 110)) return@apply
         addView(ImageButton(ctx).apply {
             setImageResource(R.drawable.ic_download)
             setBackgroundResource(R.drawable.bg_over_picture)
-            contentDescription = "Download picture"
-            setOnClickListener { onSavePicture(id) }
+            contentDescription = if (p.video) "Download video" else "Download picture"
+            setOnClickListener { if (p.video) onSaveVideo(p.id) else onSavePicture(p.id) }
         }, FrameLayout.LayoutParams(dp(ctx, 42), dp(ctx, 42), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(ctx, 10), dp(ctx, 10)) })
     }
 
@@ -392,9 +403,9 @@ class ChatAdapter(
             val p = pictures[0]
             val shape = if (p.width > 0 && p.height > 0) p.height.toFloat() / p.width else 0.66f
             // A picture that filled the page fills the chat as well.
-            val width = if (p.width == 0 || p.width >= 240) room else p.width
+            val width = if (p.width == 0 || p.width >= 240) room else if (p.video) maxOf(p.width, 220) else p.width
             val view = picture(ctx, p, width, (width * shape).toInt().coerceIn(40, 520))
-            row.addView(if (width >= 200 && p.id.isNotEmpty()) withDownload(ctx, view, p.id) else view)
+            row.addView(withButtons(ctx, view, p))
             return row
         }
         val height = pictures.maxOf { it.height }.coerceIn(110, 190)
@@ -402,7 +413,7 @@ class ChatAdapter(
             val shape = if (p.width > 0 && p.height > 0) p.width.toFloat() / p.height else 1f
             val view = picture(ctx, p, (height * shape).toInt().coerceIn(80, room), height)
             if (i > 0) row.addView(View(ctx), LinearLayout.LayoutParams(dp(ctx, 8), 1))
-            row.addView(if (p.id.isNotEmpty() && view.layoutParams.width >= dp(ctx, 110)) withDownload(ctx, view, p.id) else view)
+            row.addView(withButtons(ctx, view, p))
         }
         return HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false

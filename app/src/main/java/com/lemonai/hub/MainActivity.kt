@@ -72,6 +72,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -998,7 +999,7 @@ class MainActivity : AppCompatActivity() {
         val part = live
         taskJob?.cancel()
         if (part != null) webViews[part.engine]?.evaluateJavascript(JsOrchestratorEngine.buildStopJs(), null)
-        val text = part?.let { liveText(it).replace(Regex("!\\[[^\\]\\n]*]\\(pic:[^)]*\\)"), "").trim() }.orEmpty()
+        val text = part?.let { liveText(it).replace(Regex("!\\[[^\\]\\n]*]\\((?:pic|vid):[^)]*\\)"), "").trim() }.orEmpty()
         if (part == null || text.isEmpty()) addStatus("Stopped")
         else addMessage(ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = "${engines[part.engine].name}, stopped", engine = part.engine))
         live = null
@@ -1035,7 +1036,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Pictures are places without a picture until the answer is complete. */
     private fun liveText(l: LiveAnswer) =
-        PAGE_PICTURE.replace(l.text) { "![${it.groupValues[1]}](pic:${it.groupValues[3]})" }.replace(NEEDS_FIX_AT_START, "")
+        PAGE_PICTURE.replace(l.text) { "![${it.groupValues[1]}](pic:${it.groupValues[3]})" }
+            .let { t -> PAGE_VIDEO.replace(t) { "![${it.groupValues[1]}](vid:${it.groupValues[3]})" } }.replace(NEEDS_FIX_AT_START, "")
 
     private fun showLive() {
         val l = live ?: return
@@ -1391,12 +1393,12 @@ class MainActivity : AppCompatActivity() {
             delay(900)
             val end = readSnapshot(wv, engine, anchor, before.asked)
             val whole = if (end.text.length >= got.text.length) end.text else got.text
-            if (got.ask.isNotEmpty()) return "${keepPictures(wv, whole)}\n\n${got.ask}".trim()
+            if (got.ask.isNotEmpty()) return "${keepPictures(wv, whole, prompt)}\n\n${got.ask}".trim()
             val next = end.next.filter { it !in whole }
             val buttons = if (next.isEmpty()) "" else next.joinToString("", "\n\n<Elicitations>", "</Elicitations>") {
                 "<Elicitation label=\"${it.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")}\"/>"
             }
-            return keepPictures(wv, whole) + buttons
+            return keepPictures(wv, whole, prompt) + buttons
         } finally {
             rememberPage(engine)
         }
@@ -1453,46 +1455,107 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Saves the pictures of an answer on the phone and puts their names into the text. */
-    private suspend fun keepPictures(wv: WebView, text: String): String {
-        val ids = PAGE_PICTURE.findAll(text).map { it.groupValues[2] }.distinct().toList()
-        if (ids.isEmpty()) return text
+    private suspend fun keepPictures(wv: WebView, text: String, prompt: String): String {
+        val withVideos = keepVideos(wv, text, prompt)
+        val ids = PAGE_PICTURE.findAll(withVideos).map { it.groupValues[2] }.distinct().toList()
+        if (ids.isEmpty()) return withVideos
         setStepNote(if (ids.size == 1) "Loading a picture" else "Loading ${ids.size} pictures")
         val saved = mutableMapOf<String, String>()
-        withTimeoutOrNull(240_000) { ids.take(MAX_PICTURES).forEach { id -> pictureFrom(wv, id)?.let { saved[id] = it } } }
-        return PAGE_PICTURE.replace(text) { m ->
+        withTimeoutOrNull(240_000) {
+            ids.take(MAX_PICTURES).forEach { id ->
+                pictureFrom(wv, id)?.let { bytes -> withContext(Dispatchers.IO) { Pictures.save(this@MainActivity, bytes) } }?.let { saved[id] = it }
+            }
+        }
+        return PAGE_PICTURE.replace(withVideos) { m ->
             saved[m.groupValues[2]]?.let { "![${m.groupValues[1]}](pic:$it${m.groupValues[3]})" }.orEmpty()
         }.trim()
     }
 
-    private suspend fun pictureFrom(wv: WebView, id: String): String? {
+    /** Loads the videos of an answer right away, because their links stop working after a while. */
+    private suspend fun keepVideos(wv: WebView, text: String, prompt: String): String {
+        val sure = PAGE_VIDEO.findAll(text).map { it.groupValues[2] }.distinct().toList()
+        // Muse can show a video as a plain still. Then only opening it tells.
+        val muse = wv === webViews[EngineConfigStore.IDX_EXTRA] && sure.isEmpty() && VIDEO_WORDS.containsMatchIn("$text\n$prompt")
+        val maybe = if (muse) PAGE_PICTURE.findAll(text).map { it.groupValues[2] }.distinct().toList().takeLast(3) else emptyList()
+        if (sure.isEmpty() && maybe.isEmpty()) return text
+        setStepNote("Loading the video")
+        val saved = mutableMapOf<String, String>()
+        withTimeoutOrNull(300_000) { (sure + maybe).take(MAX_PICTURES).forEach { id -> videoFrom(wv, id, id in maybe)?.let { saved[id] = it } } }
+        setStepNote("")
+        fun put(m: MatchResult) = saved[m.groupValues[2]]?.let { "![${m.groupValues[1]}](vid:$it${m.groupValues[3]})" }
+        return PAGE_PICTURE.replace(PAGE_VIDEO.replace(text) { put(it) ?: ELSEWHERE }) { put(it) ?: it.value }.trim()
+    }
+
+    /** Returns the name to use in the text, or null when there is no video behind [id]. */
+    private suspend fun videoFrom(wv: WebView, id: String, maybe: Boolean): String? {
+        val still = if (maybe) null else pictureFrom(wv, id)
+        val state = grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = false, maybe = maybe) }
+        if (maybe && state.optString("state") != "OK") return null
+        val links = state.optJSONArray("links").let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
+        if (still == null && links.isEmpty() && state.optInt("size") == 0) return null
+        val name = Videos.newId()
+        val page = wv.url.orEmpty()
+        withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, page, links, still) }
+        if (maybe) pictureFrom(wv, id)?.let { withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, page, links, it) } }
+        if (links.isNotEmpty() && loadVideo(name) { if (it > 0) setStepNote("Loading the video, $it%") } != null) return name
+        val inPage = if (links.isEmpty()) grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = false) }
+        else grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = true) }
+        dataFrom(wv, id, inPage.optInt("size"))?.let { bytes ->
+            withContext(Dispatchers.IO) { Videos.save(applicationContext, name, bytes.inputStream()) }
+        }
+        return name
+    }
+
+    /** Gets the video from its links. Null when they do not work, or do not work any more. */
+    private suspend fun loadVideo(id: String, onPart: (Int) -> Unit): File? = withTimeoutOrNull(180_000) {
+        val scope = this
+        var shown = 0
+        withContext(Dispatchers.IO) {
+            Videos.download(applicationContext, id, USER_AGENT) { part ->
+                if (!scope.isActive) throw java.io.InterruptedIOException()
+                if (part >= shown + 5) {
+                    shown = part
+                    runOnUiThread { if (scope.isActive) onPart(part) }
+                }
+            }
+        }
+    }
+
+    private suspend fun grabState(wv: WebView, script: () -> String): JSONObject {
         var state = JSONObject()
         withTimeoutOrNull(60_000) {
             while (true) {
-                state = evalJson(wv, JsOrchestratorEngine.buildGrabPictureJs(id)) ?: state
+                state = evalJson(wv, script()) ?: state
                 if (state.optString("state") != "RUNNING") break
                 delay(250)
             }
         }
-        var best: ByteArray? = null
-        if (state.optString("state") == "OK") {
-            val data = StringBuilder()
-            val size = state.optInt("size")
-            while (data.length < size) {
-                val part = JSONTokener(evalJs(wv, JsOrchestratorEngine.buildReadPictureJs(id, data.length, data.length + 512 * 1024))).nextValue() as? String
-                if (part.isNullOrEmpty()) break
-                data.append(part)
-            }
-            best = withContext(Dispatchers.IO) {
-                try {
-                    Base64.decode(data.toString(), Base64.DEFAULT).takeIf { data.length == size && Pictures.size(it) != null }
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
+        return state
+    }
+
+    /** Reads what the page has got for number [id], piece by piece. */
+    private suspend fun dataFrom(wv: WebView, id: String, size: Int): ByteArray? {
+        if (size <= 0) return null
+        val data = StringBuilder(size)
+        while (data.length < size) {
+            val part = JSONTokener(evalJs(wv, JsOrchestratorEngine.buildReadPictureJs(id, data.length, data.length + 512 * 1024))).nextValue() as? String
+            if (part.isNullOrEmpty()) return null
+            data.append(part)
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                Base64.decode(data.toString(), Base64.DEFAULT)
+            } catch (_: IllegalArgumentException) {
+                null
             }
         }
+    }
+
+    private suspend fun pictureFrom(wv: WebView, id: String): ByteArray? {
+        val state = grabState(wv) { JsOrchestratorEngine.buildGrabPictureJs(id) }
+        val small = (if (state.optString("state") == "OK") dataFrom(wv, id, state.optInt("size")) else null)?.takeIf { Pictures.size(it) != null }
         val links = state.optJSONArray("all").let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
         val page = wv.url.orEmpty()
-        val small = best
         return withContext(Dispatchers.IO) {
             var picture = small
             // The page may only read its small copy, while the phone can load the big one.
@@ -1503,7 +1566,7 @@ class MainActivity : AppCompatActivity() {
                 if (size.first > (picture?.let(Pictures::size)?.first ?: 0)) picture = bytes
                 break
             }
-            picture?.let { Pictures.save(this@MainActivity, it) }
+            picture
         }
     }
 
@@ -1634,6 +1697,8 @@ class MainActivity : AppCompatActivity() {
             onOpenSite = ::showEngineLayer,
             onLiveDrawn = { if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() } },
             onSavePicture = ::savePicture,
+            onVideo = ::showVideo,
+            onSaveVideo = ::saveVideo,
             onWriteAnswer = { setPrompt("") }
         )
         // The list would keep the last tapped text in view and jump back to it while a task runs.
@@ -1654,7 +1719,8 @@ class MainActivity : AppCompatActivity() {
         val texts = sessions.flatMap { s -> s.messages.map { it.text } }
         mainScope.launch(Dispatchers.IO) {
             Pictures.prune(applicationContext, texts.asSequence())
-            File(cacheDir, "camera").listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
+            Videos.prune(applicationContext, texts.asSequence())
+            listOf("camera", "updates").flatMap { File(cacheDir, it).listFiles().orEmpty().toList() }.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
         }
         val open = sessions.firstOrNull { it.mode == settings.mode }
         currentSession = open ?: freshSession().also { sessions.add(0, it) }
@@ -2003,12 +2069,62 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
             } ?: return@launch
-            val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", copy.first)
-            val send = Intent(Intent.ACTION_SEND).setType(copy.second).putExtra(Intent.EXTRA_STREAM, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            send.clipData = ClipData.newRawUri("", uri)
-            startActivity(Intent.createChooser(send, "Save or share"))
+            share(copy.first, copy.second)
         }
+    }
+
+    /** Gives [action] the video, and loads it first if the phone does not have it any more. */
+    private fun withVideo(id: String, action: (File) -> Unit) {
+        Videos.file(this, id)?.let {
+            // The ones that were used last stay the longest.
+            it.setLastModified(System.currentTimeMillis())
+            action(it)
+            return
+        }
+        if (!Videos.hasLinks(this, id)) return videoIsGone(id)
+        var job: Job? = null
+        val wait = MaterialAlertDialogBuilder(this).setTitle("Loading the video").setMessage("One moment")
+            .setNegativeButton("Cancel", null).setOnDismissListener { job?.cancel() }.show()
+        job = mainScope.launch {
+            val file = loadVideo(id) { if (it > 0) wait.setMessage("$it%") }
+            job = null
+            wait.dismiss()
+            chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
+            if (file != null) action(file) else videoIsGone(id)
+        }
+    }
+
+    private fun videoIsGone(id: String) {
+        val engine = currentSession.messages.firstOrNull { id in it.text }?.engine ?: -1
+        MaterialAlertDialogBuilder(this)
+            .setTitle("The video could not be loaded")
+            .setMessage("Check your internet connection. The link of the video may also have ended. It is still in the chat on the AI's own page.")
+            .setNegativeButton("Close", null)
+            .apply { if (engine >= 0) setPositiveButton("Open ${engines[engine].name}") { _, _ -> showEngineLayer(engine) } }
+            .show()
+    }
+
+    private fun showVideo(id: String, name: String) = withVideo(id) { file ->
+        VideoPlayer(this, file, name, onSave = { saveVideo(id) }, onShare = { shareVideo(file) }, onProblem = {
+            toast("This phone cannot play the video. Download it and try another player.")
+        }).show()
+    }
+
+    private fun saveVideo(id: String) = withVideo(id) { file ->
+        mainScope.launch {
+            val done = withContext(Dispatchers.IO) { Videos.saveToGallery(applicationContext, file) }
+            if (done != null) Toast.makeText(this@MainActivity, done, Toast.LENGTH_LONG).show() else shareVideo(file)
+        }
+    }
+
+    private fun shareVideo(file: File) = share(file, Videos.typeOf(file))
+
+    private fun share(file: File, type: String) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri("", uri)
+        startActivity(Intent.createChooser(send, "Save or share"))
     }
 
     private fun shareText(text: String) {
@@ -3033,6 +3149,10 @@ class MainActivity : AppCompatActivity() {
 
         /** A picture as the page script writes it, with the size at the end. */
         val PAGE_PICTURE = Regex("!\\[([^\\]\\n]*)]\\(lime:(\\d+)( \"\\d+x\\d+\")?\\)")
+        val PAGE_VIDEO = Regex("!\\[([^\\]\\n]*)]\\(film:(\\d+)( \"\\d+x\\d+\")?\\)")
+        /** Shown when a video cannot be brought here. */
+        const val ELSEWHERE = "\n\n<LimeFrame/>\n\n"
+        val VIDEO_WORDS = Regex("\\b(?:video|reel|clip|movie|animation|mp4)s?\\b|ভিডিও|রিল|ক্লিপ", RegexOption.IGNORE_CASE)
         const val CHATS_SHOWN = 15
         const val MAX_ROUNDS = 3
         const val ACCOUNT_CHATS = 12
