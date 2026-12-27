@@ -28,6 +28,9 @@ object MarkdownText {
     data class Choices(val question: String, val choices: List<Choice>) : Segment
     data class Choice(val label: String, val query: String)
 
+    /** The AI asks back and waits. The answers have numbers, or boxes when [many] can be chosen. */
+    data class Ask(val question: String, val options: List<String>, val many: Boolean) : Segment
+
     /** [id] is a file of [Pictures]. The size is the one on the AI's page. */
     data class Picture(val id: String, val alt: String, val width: Int, val height: Int)
     data class Gallery(val pictures: List<Picture>) : Segment
@@ -68,7 +71,7 @@ object MarkdownText {
     // Gemini's tags. An attribute value may hold any character, even ">".
     private const val ATTRS = "(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?"
     private const val KNOWN = "lmdx|Sequence|Steps|Step|Timeline|TimelineEvent|ElicitationsGroup|Elicitations|Elicitation|" +
-        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeForm|LimeField|LimeOption|LimeFrame"
+        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeAsk|LimeForm|LimeField|LimeOption|LimeFrame"
     private val attr = Regex("([A-Za-z_][\\w-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
     private val choiceTag = Regex(
         "<(ElicitationsGroup|Elicitations)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)|<FollowUp\\b($ATTRS)(?:/>|>[\\s\\S]*?</FollowUp\\s*>)"
@@ -77,10 +80,10 @@ object MarkdownText {
     private val pictureTag = Regex("<(Image|Carousel|TemplateWidget)\\b$ATTRS(?:/>|>[\\s\\S]*?</\\1\\s*>)")
     private val stepTag = Regex("<(Step|TimelineEvent)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)")
     private val stepsTag = Regex("<(Sequence|Steps|Timeline)\\b$ATTRS>([\\s\\S]*?)</\\1\\s*>")
-    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>")
+    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>")
     private val fieldTag = Regex("<LimeField\\b($ATTRS)>([\\s\\S]*?)</LimeField>")
     private val formOption = Regex("<LimeOption\\b($ATTRS)/>")
-    private val picture = Regex("!\\[([^\\]\\n]*)]\\(pic:([0-9a-f]{40})(?: \"(\\d+)x(\\d+)\")?\\)")
+    private val picture = Regex("!\\[([^\\]\\n]*)]\\(pic:([0-9a-f]{40}|)(?: \"(\\d+)x(\\d+)\")?\\)")
     private val anyTag = Regex("</?(?:$KNOWN)\\b$ATTRS/?>")
     private val rule = Regex("^\\s*(?:-{3,}|\\*{3,}|_{3,})\\s*$")
     private val tableLine = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(?:\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$")
@@ -123,6 +126,11 @@ object MarkdownText {
     private fun toPicture(m: MatchResult) =
         Picture(m.groupValues[2], m.groupValues[1].trim(), m.groupValues[3].toIntOrNull() ?: 0, m.groupValues[4].toIntOrNull() ?: 0)
 
+    private fun toAsk(m: MatchResult): Ask {
+        val a = attributes(m.groupValues[4])
+        return Ask(a["question"].orEmpty(), formOption.findAll(m.groupValues[5]).map { attributes(it.groupValues[1])["label"].orEmpty() }.toList(), a["many"] == "1")
+    }
+
     private fun toForm(tag: String, body: String): Form {
         val fields = fieldTag.findAll(body).map { f ->
             val a = attributes(f.groupValues[1])
@@ -140,6 +148,7 @@ object MarkdownText {
             addWithChoices(out, text.substring(pos, m.range.first))
             pos = m.range.last + 1
             if (m.value.startsWith("<LimeForm")) toForm(m.groupValues[2], m.groupValues[3]).let { if (it.fields.isNotEmpty()) out.add(it) }
+            else if (m.value.startsWith("<LimeAsk")) toAsk(m).let { if (it.options.isNotEmpty()) out.add(it) }
             else if (m.value.startsWith("<LimeFrame")) { if (out.lastOrNull() != Elsewhere) out.add(Elsewhere) }
             else {
                 val image = picture.find(m.groupValues[1])
@@ -217,7 +226,8 @@ object MarkdownText {
         var pos = 0
         fun add(text: String) {
             val forms = ownTag.replace(picture.replace(hide(text)) { if (it.groupValues[1].isBlank()) "" else "(${it.groupValues[1]})" }) { m ->
-                if (!m.value.startsWith("<LimeForm")) m.value
+                if (m.value.startsWith("<LimeAsk")) toAsk(m).let { q -> "\n\n${q.question}\n${q.options.mapIndexed { i, o -> "${i + 1}. $o" }.joinToString("\n")}" }
+                else if (!m.value.startsWith("<LimeForm")) m.value
                 else toForm(m.groupValues[2], m.groupValues[3]).fields.joinToString("\n\n", "\n\n", "\n\n") { f ->
                     (listOf(f.label) + f.options.map { "- $it" }).filter { it.isNotEmpty() }.joinToString("\n")
                 }
@@ -256,6 +266,32 @@ object MarkdownText {
         val left = groups.toMutableList()
         val text = pictureTag.replace(saved) { if (left.isEmpty()) "" else left.removeAt(0).joinToString("\n\n", "\n\n", "\n\n") }
         return (text + left.joinToString("") { "\n\n" + it.joinToString("\n\n") }).trim()
+    }
+
+    private val whole = Regex("<LimeRow>[\\s\\S]*?</LimeRow>|<LimeForm\\b[\\s\\S]*?</LimeForm>|<LimeAsk\\b[\\s\\S]*?</LimeAsk>|<Elicitations>[\\s\\S]*?</Elicitations>|<LimeFrame/>|!?\\[[^\\]\\n]*]\\([^)\\n]*\\)")
+
+    /**
+     * The beginning of an answer that is still being written: about [length] characters, but never
+     * half a picture, link or form. Returns how far it goes, and the text to show.
+     */
+    fun upTo(text: String, length: Int): Pair<Int, String> {
+        if (length >= text.length) return text.length to closed(text)
+        val cut = whole.findAll(text).takeWhile { it.range.first < length }.lastOrNull()?.takeIf { it.range.last >= length }
+        val end = if (cut == null) length else cut.range.last + 1
+        return end to closed(text.take(end))
+    }
+
+    private val fenceLine = Regex("(?m)^[ \\t]*(`{3,})")
+
+    /** Code and bold text whose end is not there yet look like code and bold text already. */
+    private fun closed(text: String): String {
+        var open = ""
+        for (m in fenceLine.findAll(text)) open = if (open.isEmpty()) m.groupValues[1] else if (m.groupValues[1] == open) "" else open
+        if (open.isNotEmpty()) return if ('\n' in text.substringAfterLast(open)) "$text\n$open" else text.substringBeforeLast(open)
+        val line = text.substringAfterLast('\n')
+        return if (Regex("\\*\\*").findAll(line).count() % 2 == 1 && text.split("```").size % 2 == 1) {
+            if (line.endsWith("**")) text.dropLast(2) else "$text**"
+        } else text
     }
 
     private fun toCode(lang: String, raw: String): Code {

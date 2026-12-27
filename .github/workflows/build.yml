@@ -52,6 +52,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Say in the chat that your work should go to GitHub. LimeAI asks once, uploads it, waits for the build, lets the AI fix it when it fails, and tells you when the APK is released. Settings are next to your name in the menu."
+          body: "Answers appear while the AI writes them. Questions from the AI show their options. Deleting a chat can also remove it from the account. ChatGPT, Gemini and Claude list the 12 newest chats. New: Muse, camera, photos, files, connectors, voice input, and full size pictures with a download button."
           files: release-apk/*.apk
           make_latest: true

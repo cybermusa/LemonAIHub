@@ -97,7 +97,7 @@
                     android:id="@+id/engineTab3"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="DeepSeek"
+                    android:text="Muse"
                     android:textSize="14sp"
                     android:textColor="@color/ink"
                     android:layout_weight="1"
@@ -440,7 +440,7 @@
                         android:layout_height="46dp"
                         android:src="@drawable/ic_plus"
                         android:background="?attr/selectableItemBackgroundBorderless"
-                        android:contentDescription="Attach files"
+                        android:contentDescription="Add"
                         android:scaleType="center"/>
                     <View
                         android:layout_width="0dp"
@@ -786,7 +786,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="DeepSeek"
+                                    android:text="Muse"
                                     android:textSize="15sp"
                                     android:textColor="@color/ink"/>
                             </LinearLayout>
@@ -1137,6 +1137,42 @@
                                 android:importantForAccessibility="no"/>
                         </LinearLayout>
                         <LinearLayout
+                            android:id="@+id/rowVoice"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Voice language"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvVoice"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Bangla"
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
+                        <LinearLayout
                             android:id="@+id/rowUrls"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -1293,7 +1329,7 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical"/>
                 <LinearLayout
-                    android:id="@+id/geminiSection"
+                    android:id="@+id/accountSection"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
@@ -1307,6 +1343,7 @@
                             android:layout_width="0dp"
                             android:layout_weight="1"
                             android:layout_height="wrap_content"
+                            android:id="@+id/tvAccountHeader"
                             android:text="Recent in Gemini"
                             android:textSize="14sp"
                             android:textColor="@color/muted"
@@ -1314,7 +1351,7 @@
                             android:paddingTop="28dp"
                             android:paddingBottom="8dp"/>
                         <TextView
-                            android:id="@+id/btnRefreshGemini"
+                            android:id="@+id/btnRefreshChats"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Refresh"
@@ -1327,7 +1364,7 @@
                             android:focusable="true"/>
                     </LinearLayout>
                     <LinearLayout
-                        android:id="@+id/geminiList"
+                        android:id="@+id/accountList"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"/>

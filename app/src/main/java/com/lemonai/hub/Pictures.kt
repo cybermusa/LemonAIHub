@@ -1,10 +1,14 @@
 package com.lemonai.hub
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.LruCache
 import android.webkit.CookieManager
 import android.widget.ImageView
@@ -17,9 +21,10 @@ import java.util.concurrent.Executors
 
 /** Pictures from answers. They are kept on the phone, because the links on the AI sites stop working. */
 object Pictures {
-    private const val MAX_BYTES = 15 * 1024 * 1024
-    private const val KEEP_BYTES = 3 * 1024 * 1024
-    private const val MAX_SIDE = 2000
+    private const val MAX_BYTES = 40 * 1024 * 1024
+    /** Pictures are kept as they came, in full size. Only huge ones get smaller. */
+    private const val KEEP_BYTES = 30 * 1024 * 1024
+    private const val MAX_SIDE = 4096
     private val name = Regex("[0-9a-f]{40}")
     private val inText = Regex("\\(pic:([0-9a-f]{40})")
 
@@ -50,6 +55,34 @@ object Pictures {
             File(dir(context), id).writeBytes(data)
             id
         } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
+    /** Width and height, or null when it is not a picture. */
+    fun size(bytes: ByteArray): Pair<Int, Int>? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        return if (o.outWidth > 0 && o.outHeight > 0) o.outWidth to o.outHeight else null
+    }
+
+    /** The first line of a "Saved" message, or null when the phone does not let the app save by itself. */
+    fun saveToGallery(context: Context, id: String): String? {
+        val file = file(context, id) ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, o)
+        val type = o.outMimeType ?: "image/png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "LimeAI-${id.take(8)}.${type.substringAfter('/').replace("jpeg", "jpg")}")
+            put(MediaStore.Images.Media.MIME_TYPE, type)
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LimeAI")
+        }
+        return try {
+            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } ?: return null
+            "Saved to Pictures/LimeAI, ${o.outWidth} × ${o.outHeight}"
+        } catch (_: Exception) {
             null
         }
     }

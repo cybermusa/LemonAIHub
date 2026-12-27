@@ -13,7 +13,9 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TableLayout
@@ -28,6 +30,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.lemonai.hub.databinding.ItemChatMessageBinding
 import com.lemonai.hub.databinding.ItemChoiceBinding
 import com.lemonai.hub.databinding.ItemCodeBlockBinding
+import com.lemonai.hub.databinding.ItemLiveBinding
 import com.lemonai.hub.databinding.ItemProgressBinding
 import java.io.File
 
@@ -37,6 +40,12 @@ data class ProgressStep(val title: String, val sub: String, val state: StepState
 
 /** What the AIs are doing right now, shown under the last message. At most three steps. */
 data class Progress(val steps: List<ProgressStep>, val canSkip: Boolean)
+
+/** An answer while it is being written. [activity] is what the AI's page says about its work. */
+data class Live(
+    val engine: Int, val name: String, val text: String = "", val activity: List<String> = emptyList(),
+    val next: String = "", val canSkip: Boolean = false
+)
 
 @SuppressLint("NotifyDataSetChanged")
 class ChatAdapter(
@@ -48,20 +57,115 @@ class ChatAdapter(
     private val onChoice: (String) -> Unit,
     private val onSkip: () -> Unit,
     private val onPicture: (String, String) -> Unit,
-    private val onOpenSite: (Int) -> Unit
+    private val onOpenSite: (Int) -> Unit,
+    private val onLiveDrawn: () -> Unit,
+    private val onSavePicture: (String) -> Unit,
+    private val onWriteAnswer: () -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private class MessageHolder(val b: ItemChatMessageBinding) : RecyclerView.ViewHolder(b.root)
     private class ProgressHolder(val b: ItemProgressBinding) : RecyclerView.ViewHolder(b.root)
 
+    /** Draws the answer bit by bit, although the page is only read about twice a second. */
+    private inner class LiveHolder(val b: ItemLiveBinding) : RecyclerView.ViewHolder(b.root) {
+        private var live: Live? = null
+        private var shown = 0
+        private var drawn: List<MarkdownText.Segment> = emptyList()
+        private val step = Runnable { write() }
+
+        fun bind(value: Live) {
+            val before = live
+            live = value
+            b.tvLiveName.text = value.name
+            b.tvLiveActivity.text = value.activity.joinToString("\n")
+            b.tvLiveActivity.isVisible = value.activity.isNotEmpty()
+            b.tvLiveNext.text = value.next
+            b.tvLiveNext.isVisible = value.next.isNotEmpty()
+            b.btnLiveSkip.isVisible = value.canSkip
+            b.btnLiveSkip.setOnClickListener { onSkip() }
+            if (before == null || before.engine != value.engine || value.text.isEmpty()) {
+                shown = 0
+                drawn = emptyList()
+                b.liveBody.removeAllViews()
+            }
+            if (before?.text != value.text) {
+                b.root.removeCallbacks(step)
+                write()
+            }
+        }
+
+        private fun write() {
+            val text = live?.text.orEmpty()
+            shown = minOf(shown, text.length)
+            val left = text.length - shown
+            // Long answers come in whole pieces, because drawing them many times costs too much.
+            val wanted = if (text.length > MAX_TYPED) text.length else shown + maxOf(4, left / 8)
+            val part = MarkdownText.upTo(text, wanted)
+            shown = part.first
+            draw(part.second)
+            onLiveDrawn()
+            if (shown < text.length) b.root.postDelayed(step, 60)
+        }
+
+        /** Only the parts that changed get new views. The last one changes nearly every time. */
+        private fun draw(text: String) {
+            val now = MarkdownText.parse(text)
+            val same = now.zip(drawn).takeWhile { (a, c) -> a == c }.size
+            val box = b.liveBody
+            while (box.childCount > same) box.removeViewAt(box.childCount - 1)
+            val mono = ResourcesCompat.getFont(box.context, R.font.geist_mono) ?: Typeface.MONOSPACE
+            val msg = ChatMessage(id = 0, isUser = false, senderLabel = "", text = "", engine = live?.engine ?: -1)
+            for (segment in now.drop(same)) {
+                // One view for each part, so that the count above stays right.
+                val holder = LinearLayout(box.context).apply { orientation = LinearLayout.VERTICAL }
+                addSegments(holder, listOf(segment), mono, msg)
+                box.addView(holder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            drawn = now
+        }
+
+        fun stop() {
+            b.root.removeCallbacks(step)
+        }
+    }
+
     private val expanded = mutableSetOf<Long>()
     private var progress: Progress? = null
+    private var live: Live? = null
+    private var liveHolder: LiveHolder? = null
+
+    /** The finished answer was just added and takes the row. Returns false when nothing was being written. */
+    fun endLive(): Boolean {
+        if (live == null) return false
+        live = null
+        notifyItemChanged(items.size - 1)
+        if (items.size > 1) notifyItemChanged(items.size - 2)
+        return true
+    }
+
+    /** The answer so far takes the place of the steps. */
+    fun setLive(value: Live) {
+        val wasLive = live != null
+        live = value
+        val holder = liveHolder
+        when {
+            wasLive && holder != null -> holder.bind(value)
+            wasLive -> notifyItemChanged(items.size, Unit)
+            progress != null -> notifyItemChanged(items.size)
+            else -> {
+                notifyItemInserted(items.size)
+                if (items.isNotEmpty()) notifyItemChanged(items.size - 1)
+            }
+        }
+    }
 
     fun setProgress(value: Progress?) {
-        val had = progress != null
+        val had = progress != null || live != null
+        val wasLive = live != null
         progress = value
+        live = null
         when {
-            had && value != null -> notifyItemChanged(items.size, Unit)
+            had && value != null -> if (wasLive) notifyItemChanged(items.size) else notifyItemChanged(items.size, Unit)
             had -> {
                 notifyItemRemoved(items.size)
                 if (items.isNotEmpty()) notifyItemChanged(items.size - 1)
@@ -73,20 +177,40 @@ class ChatAdapter(
         }
     }
 
-    override fun getItemCount(): Int = items.size + if (progress != null) 1 else 0
+    override fun getItemCount(): Int = items.size + if (progress != null || live != null) 1 else 0
 
-    override fun getItemViewType(position: Int): Int = if (position < items.size) 0 else 1
+    override fun getItemViewType(position: Int): Int = if (position < items.size) 0 else if (live == null) 1 else 2
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val inflater = LayoutInflater.from(parent.context)
-        return if (viewType == 0) MessageHolder(ItemChatMessageBinding.inflate(inflater, parent, false))
-        else ProgressHolder(ItemProgressBinding.inflate(inflater, parent, false))
+        return when (viewType) {
+            0 -> MessageHolder(ItemChatMessageBinding.inflate(inflater, parent, false))
+            1 -> ProgressHolder(ItemProgressBinding.inflate(inflater, parent, false))
+            else -> LiveHolder(ItemLiveBinding.inflate(inflater, parent, false))
+        }
+    }
+
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        if (holder is LiveHolder) holder.stop()
+        if (holder === liveHolder) liveHolder = null
+    }
+
+    override fun onViewDetachedFromWindow(holder: RecyclerView.ViewHolder) {
+        if (holder === liveHolder) liveHolder = null
+    }
+
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+        if (holder is LiveHolder && live != null) {
+            liveHolder = holder
+            live?.let(holder::bind)
+        }
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (holder) {
-            is MessageHolder -> bindMessage(holder.b, items[position], position == items.size - 1)
+            is MessageHolder -> bindMessage(holder.b, items[position], position == items.size - 1, items.subList(position + 1, items.size).any { it.isUser })
             is ProgressHolder -> progress?.let { bindProgress(holder.b, it) }
+            is LiveHolder -> live?.let(holder::bind)
         }
     }
 
@@ -115,18 +239,18 @@ class ChatAdapter(
         b.btnSkip.setOnClickListener { onSkip() }
     }
 
-    private fun bindMessage(b: ItemChatMessageBinding, msg: ChatMessage, isLast: Boolean) {
+    private fun bindMessage(b: ItemChatMessageBinding, msg: ChatMessage, isLast: Boolean, answered: Boolean) {
         b.userContainer.isVisible = msg.isUser
         b.tvStatus.isVisible = msg.isStatus
         b.aiContainer.isVisible = !msg.isUser && !msg.isStatus
         when {
             msg.isUser -> b.tvUserText.text = msg.text
             msg.isStatus -> b.tvStatus.text = msg.text
-            else -> bindAnswer(b, msg, isLast)
+            else -> bindAnswer(b, msg, isLast, answered)
         }
     }
 
-    private fun bindAnswer(b: ItemChatMessageBinding, msg: ChatMessage, isLast: Boolean) {
+    private fun bindAnswer(b: ItemChatMessageBinding, msg: ChatMessage, isLast: Boolean, answered: Boolean) {
         val hasDetails = msg.details.isNotBlank()
         val open = msg.id in expanded
         b.summaryRow.isVisible = msg.summary.isNotBlank()
@@ -144,7 +268,7 @@ class ChatAdapter(
             b.ivExpand.animate().rotation(if (nowOpen) 90f else 0f).setDuration(150).start()
         }
 
-        renderBody(b, msg)
+        renderBody(b, msg, answered)
 
         val zip = msg.zipFile?.takeIf { it.exists() }
         b.zipCard.isVisible = zip != null
@@ -158,7 +282,7 @@ class ChatAdapter(
         }
         b.btnCopyMsg.setOnClickListener { copy(it.context, MarkdownText.readable(msg.text)) }
         b.btnShareMsg.setOnClickListener { onShare(MarkdownText.readable(msg.text)) }
-        b.btnRedo.isVisible = isLast && progress == null
+        b.btnRedo.isVisible = isLast && progress == null && live == null
         b.btnRedo.setOnClickListener { onRedo() }
     }
 
@@ -166,11 +290,15 @@ class ChatAdapter(
     private class FormState(val chosen: MutableMap<Int, MutableSet<Int>>, val typed: MutableMap<Int, String>)
     private val forms = mutableMapOf<String, FormState>()
 
-    private fun renderBody(b: ItemChatMessageBinding, msg: ChatMessage) {
+    private fun renderBody(b: ItemChatMessageBinding, msg: ChatMessage, answered: Boolean) {
         val ctx = b.root.context
         val mono = ResourcesCompat.getFont(ctx, R.font.geist_mono) ?: Typeface.MONOSPACE
         b.bodyContainer.removeAllViews()
-        addSegments(b.bodyContainer, MarkdownText.parse(msg.text), mono, msg)
+        val parts = MarkdownText.parse(msg.text).map {
+            // A question that has its answer is only there to read.
+            if (answered && it is MarkdownText.Ask) MarkdownText.Text("**${it.question}**\n" + it.options.joinToString("\n") { o -> "- $o" }) else it
+        }
+        addSegments(b.bodyContainer, parts, mono, msg)
     }
 
     private fun addSegments(box: LinearLayout, segments: List<MarkdownText.Segment>, mono: Typeface, msg: ChatMessage) {
@@ -203,6 +331,7 @@ class ChatAdapter(
                     row.root.setOnClickListener { onOpenSite(msg.engine) }
                     box.addView(row.root)
                 }
+                is MarkdownText.Ask -> box.addView(ask(ctx, segment, "${msg.id}/$at"))
                 is MarkdownText.Choices -> {
                     if (segment.question.isNotEmpty()) {
                         box.addView(bodyText(ctx, segment.question, mono).apply {
@@ -241,8 +370,19 @@ class ChatAdapter(
         contentDescription = p.alt.ifEmpty { "Picture" }
         setBackgroundResource(R.drawable.bg_picture)
         clipToOutline = true
+        if (p.id.isEmpty()) return@apply
         Pictures.show(this, p.id, if (width > 200) 1200 else 600)
         setOnClickListener { onPicture(p.id, p.alt) }
+    }
+
+    private fun withDownload(ctx: Context, picture: ImageView, id: String) = FrameLayout(ctx).apply {
+        addView(picture)
+        addView(ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_download)
+            setBackgroundResource(R.drawable.bg_over_picture)
+            contentDescription = "Download picture"
+            setOnClickListener { onSavePicture(id) }
+        }, FrameLayout.LayoutParams(dp(ctx, 42), dp(ctx, 42), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(ctx, 10), dp(ctx, 10)) })
     }
 
     private fun gallery(ctx: Context, pictures: List<MarkdownText.Picture>): View {
@@ -253,15 +393,16 @@ class ChatAdapter(
             val shape = if (p.width > 0 && p.height > 0) p.height.toFloat() / p.width else 0.66f
             // A picture that filled the page fills the chat as well.
             val width = if (p.width == 0 || p.width >= 240) room else p.width
-            row.addView(picture(ctx, p, width, (width * shape).toInt().coerceIn(40, 520)))
+            val view = picture(ctx, p, width, (width * shape).toInt().coerceIn(40, 520))
+            row.addView(if (width >= 200 && p.id.isNotEmpty()) withDownload(ctx, view, p.id) else view)
             return row
         }
         val height = pictures.maxOf { it.height }.coerceIn(110, 190)
         pictures.forEachIndexed { i, p ->
             val shape = if (p.width > 0 && p.height > 0) p.width.toFloat() / p.height else 1f
             val view = picture(ctx, p, (height * shape).toInt().coerceIn(80, room), height)
-            if (i > 0) (view.layoutParams as LinearLayout.LayoutParams).marginStart = dp(ctx, 8)
-            row.addView(view)
+            if (i > 0) row.addView(View(ctx), LinearLayout.LayoutParams(dp(ctx, 8), 1))
+            row.addView(if (p.id.isNotEmpty() && view.layoutParams.width >= dp(ctx, 110)) withDownload(ctx, view, p.id) else view)
         }
         return HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
@@ -269,7 +410,83 @@ class ChatAdapter(
         }
     }
 
-    // ---------------------------------------------------------------- forms
+    // ---------------------------------------------------------------- questions and forms
+
+    /** Looks like the card on the AI's page. A tap answers at once, unless several can be chosen. */
+    private fun ask(ctx: Context, ask: MarkdownText.Ask, key: String): View {
+        val medium = ResourcesCompat.getFont(ctx, R.font.geist_medium)
+        val chosen = if (ask.many) forms.getOrPut(key) { FormState(mutableMapOf(0 to mutableSetOf()), mutableMapOf()) }.chosen.getValue(0) else mutableSetOf()
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding(dp(ctx, 8), dp(ctx, 16), dp(ctx, 8), dp(ctx, 10))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(ctx, 10)
+                bottomMargin = dp(ctx, 6)
+            }
+        }
+        fun label(value: String, color: Int = R.color.ink) = TextView(ctx).apply {
+            text = value
+            textSize = 16f
+            setTextColor(ContextCompat.getColor(ctx, color))
+            typeface = ResourcesCompat.getFont(ctx, R.font.geist)
+            setPadding(0, dp(ctx, 10), 0, dp(ctx, 10))
+        }
+        fun row(mark: View, text: TextView, onClick: () -> Unit) = card.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(ctx, 56)
+            setPadding(dp(ctx, 10), 0, dp(ctx, 10), 0)
+            isFocusable = true
+            foreground = android.util.TypedValue().let { v ->
+                ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, v, true)
+                ContextCompat.getDrawable(ctx, v.resourceId)
+            }
+            addView(mark, LinearLayout.LayoutParams(dp(ctx, 32), dp(ctx, 32)))
+            addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(ctx, 14) })
+            setOnClickListener { onClick() }
+        })
+        card.addView(label(ask.question).apply {
+            textSize = 17f
+            typeface = medium
+            setPadding(dp(ctx, 10), 0, dp(ctx, 10), dp(ctx, 8))
+        })
+        ask.options.forEachIndexed { i, option ->
+            val mark = TextView(ctx).apply {
+                gravity = Gravity.CENTER
+                textSize = 14.5f
+                typeface = medium
+            }
+            fun paint() {
+                val on = i in chosen
+                mark.text = if (on) "✓" else "${i + 1}"
+                mark.setTextColor(ContextCompat.getColor(ctx, if (on) R.color.on_button else R.color.ink))
+                mark.setBackgroundResource(if (on) R.drawable.bg_button_circle else R.drawable.bg_round)
+            }
+            paint()
+            row(mark, label(option)) {
+                if (!ask.many) onChoice(option) else {
+                    if (!chosen.add(i)) chosen.remove(i)
+                    paint()
+                }
+            }
+        }
+        val pen = ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_edit)
+            imageTintList = ContextCompat.getColorStateList(ctx, R.color.muted)
+            setPadding(dp(ctx, 5), dp(ctx, 5), dp(ctx, 5), dp(ctx, 5))
+        }
+        row(pen, label("Something else", R.color.muted)) { onWriteAnswer() }
+        if (ask.many) card.addView(label("Submit", R.color.on_button).apply {
+            typeface = medium
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_button)
+            setOnClickListener {
+                if (chosen.isEmpty()) Toast.makeText(ctx, "Choose an answer first", Toast.LENGTH_SHORT).show()
+                else onChoice(chosen.sorted().joinToString(", ") { ask.options[it] })
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 48)).apply { setMargins(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8)) })
+        return card
+    }
 
     private fun form(ctx: Context, form: MarkdownText.Form, key: String): View {
         val state = forms.getOrPut(key) {
@@ -408,6 +625,7 @@ class ChatAdapter(
     }
 
     private companion object {
+        const val MAX_TYPED = 12_000
         const val MAX_LINES = 200
     }
 }

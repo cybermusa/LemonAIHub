@@ -3,6 +3,8 @@
     <string name="app_name">LimeAI</string>
     <string name="attachment_chip">%1$s  ×</string>
     <string name="chats_header">%1$s chats</string>
+    <string name="account_header">Recent in %1$s</string>
+    <string name="connected_as">Connected as %1$s</string>
     <string name="loading">Loading</string>
     <string name="choose_repo">Choose from my repositories</string>
     <string name="repo_and_branch">%1$s, branch %2$s</string>

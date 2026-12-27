@@ -14,7 +14,8 @@ class LimeApp : Application() {
     }
 }
 
-data class GeminiChat(val id: String, val title: String, val url: String)
+/** A chat in the user's own account at one of the AIs. */
+data class AccountChat(val id: String, val title: String, val url: String)
 
 /** Everything the user can choose, remembered between launches. */
 class Settings(context: Context) {
@@ -48,19 +49,32 @@ class Settings(context: Context) {
         get() = prefs.getString("gemini_model_keyword", "Neon").orEmpty()
         set(v) = prefs.edit().putString("gemini_model_keyword", v.trim()).apply()
 
-    var recentGeminiChats: List<GeminiChat>
-        get() = try {
-            val arr = JSONArray(prefs.getString("gemini_recent", "[]"))
-            (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                GeminiChat(o.getString("id"), o.getString("title"), o.getString("url"))
-            }
-        } catch (_: Exception) {
-            emptyList()
+    /** The language that the microphone listens to, or empty for the one of the phone. */
+    var voiceLanguage: String
+        get() = prefs.getString("voice_language", "bn-BD").orEmpty()
+        set(v) = prefs.edit().putString("voice_language", v).apply()
+
+    /** The user agreed that ChatGPT writes down recordings, because the phone has no speech service. */
+    var voiceByChatGpt: Boolean
+        get() = prefs.getBoolean("voice_chatgpt", false)
+        set(v) = prefs.edit().putBoolean("voice_chatgpt", v).apply()
+
+    private fun chatsKey(engine: Int) = if (engine == EngineConfigStore.IDX_GEMINI) "gemini_recent" else "recent_$engine"
+
+    /** The newest chats of an account, as they were when the list was read last. */
+    fun recentChats(engine: Int): List<AccountChat> = try {
+        val arr = JSONArray(prefs.getString(chatsKey(engine), "[]"))
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            AccountChat(o.getString("id"), o.getString("title"), o.getString("url"))
         }
-        set(v) {
-            val arr = JSONArray()
-            v.forEach { arr.put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url)) }
-            prefs.edit().putString("gemini_recent", arr.toString()).apply()
-        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    fun saveRecentChats(engine: Int, chats: List<AccountChat>) {
+        val arr = JSONArray()
+        chats.forEach { arr.put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url)) }
+        prefs.edit().putString(chatsKey(engine), arr.toString()).apply()
+    }
 }

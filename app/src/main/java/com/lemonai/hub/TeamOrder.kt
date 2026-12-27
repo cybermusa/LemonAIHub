@@ -25,7 +25,7 @@ object TeamOrder {
         EngineConfigStore.IDX_CHATGPT to "chat\\s*-?\\s*gpt|চ্যাট\\s*-?\\s*জি\\s*পি\\s*টি|চ্যাট\\s*জিবিটি|চ্যাট\\s*জিপিডি|জিপিটি|gpt",
         EngineConfigStore.IDX_GEMINI to "gemini|জেমিনাই|জেমিনি|জেমিনী|জেমেনি|জেমিনায়|জিমিনি|জিমিনাই|জিমিনী|jemini|gemni",
         EngineConfigStore.IDX_CLAUDE to "claude|ক্লড|ক্লোড|ক্লদ|ক্লডি|klod",
-        EngineConfigStore.IDX_EXTRA to "deep\\s*-?\\s*seek|ডিপ\\s*-?\\s*সিক|ডিপ\\s*-?\\s*সীক"
+        EngineConfigStore.IDX_EXTRA to "muse(?:\\s*ai)?|মিউজ(?:\\s*এ\\s*আই)?|মিউস(?:\\s*এ\\s*আই)?|মেটা\\s*এ\\s*আই|meta\\s*ai"
     )
 
     // What speech recognition makes of the names. They count only next to a name that is sure.

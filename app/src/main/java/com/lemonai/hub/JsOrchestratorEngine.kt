@@ -465,118 +465,249 @@ object JsOrchestratorEngine {
         """.trimIndent()
     }
 
-    fun buildSendPromptJs(promptText: String): String {
+    /**
+     * Types a message, sends it and makes sure that the page took it. This goes on after the call:
+     * ask [buildSendStateJs] with the same [run] how far it is.
+     */
+    fun buildSendPromptJs(promptText: String, run: String): String {
         val textJson = JSONObject.quote(promptText)
+        val runJson = JSONObject.quote(run)
         return """
             (function() {
+                $ASK_JS
+                const run = $runJson;
                 const promptText = $textJson;
-                function setNativeValue(el, value) {
-                    const proto = Object.getPrototypeOf(el);
-                    const desc = Object.getOwnPropertyDescriptor(proto, 'value')
-                        || Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-                    if (desc && desc.set) desc.set.call(el, value);
-                    else el.value = value;
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                }
-                function setEditable(el, value) {
-                    el.focus();
-                    try {
-                        const sel = window.getSelection();
-                        const range = document.createRange();
-                        range.selectNodeContents(el);
-                        sel.removeAllRanges();
-                        sel.addRange(range);
-                        document.execCommand('insertText', false, value);
-                    } catch (e) {
-                        el.textContent = value;
+                const job = window.__limeSend = { run: run, state: 'RUNNING', why: '' };
+                const sleep = ms => new Promise(r => setTimeout(r, ms));
+                // Sites change spaces and marks, so only letters and numbers are compared.
+                const letters = /[\p{L}\p{N}]/u.test(promptText);
+                const squeeze = t => (t || '').replace(letters ? /[^\p{L}\p{M}\p{N}]+/gu : /\s+/g, '');
+                const head = squeeze(promptText).slice(0, 40), tail = squeeze(promptText).slice(-30);
+                const seen = e => { const r = e.getBoundingClientRect(); return r.width > 60 && r.height > 8 && getComputedStyle(e).visibility !== 'hidden'; };
+                const findInput = () => {
+                    const all = [];
+                    for (const sel of ['#prompt-textarea', 'div.ProseMirror[contenteditable="true"]', 'rich-textarea div[contenteditable="true"]', 'div.ql-editor[contenteditable="true"]',
+                        '[data-lexical-editor="true"]', 'textarea#chat-input', 'div[contenteditable="true"][role="textbox"]', 'textarea[placeholder]', 'textarea', 'div[contenteditable="true"]']) {
+                        for (const e of document.querySelectorAll(sel)) {
+                            if (e.closest('nav,aside,[role="dialog"]') || e.disabled || e.readOnly) continue;
+                            if (/search/i.test((e.getAttribute('aria-label') || '') + (e.getAttribute('placeholder') || ''))) continue;
+                            all.push(e);
+                        }
                     }
+                    return all.find(seen) || all[0] || null;
+                };
+                const textOf = e => e ? squeeze(e.value !== undefined ? e.value : (e.innerText || e.textContent)) : '';
+                const holds = () => { const t = textOf(findInput()); return t.includes(head) && t.includes(tail); };
+                const type = (el, way) => {
+                    el.focus();
+                    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+                        const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value') || Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+                        if (desc && desc.set) desc.set.call(el, promptText); else el.value = promptText;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                        return;
+                    }
+                    const sel = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    if (way === 1) {
+                        const data = new DataTransfer();
+                        data.setData('text/plain', promptText);
+                        el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+                        return;
+                    }
+                    if (way === 2) el.textContent = promptText;
+                    else document.execCommand('insertText', false, promptText);
                     // "data" is left out on purpose: some editors would type the text a second time.
                     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-                }
-                const selectors = [
-                    '#prompt-textarea',
-                    'div.ProseMirror[contenteditable="true"]',
-                    'rich-textarea div[contenteditable="true"]',
-                    'div.ql-editor[contenteditable="true"]',
-                    'textarea#chat-input',
-                    'textarea[placeholder]',
-                    'textarea',
-                    'div[contenteditable="true"][role="textbox"]',
-                    'div[contenteditable="true"]'
-                ];
-                const findInput = () => {
-                    for (const sel of selectors) {
-                        const el = document.querySelector(sel);
-                        if (el) return el;
+                };
+                const usable = b => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.getBoundingClientRect().width > 0;
+                const NAMES = 'button[data-testid="send-button"],button[aria-label="Send prompt"],button[aria-label="Send message"],button.send-button,button[jslog^="173899"]';
+                const LOOSE = 'button[aria-label^="Send" i],button[data-testid*="send" i],[role="button"][aria-label^="Send" i],button[aria-label*="Submit" i],button[type="submit"]';
+                const button = () => {
+                    const known = Array.from(document.querySelectorAll(NAMES));
+                    if (known.length) return known.find(usable) || 'WAIT';
+                    // Looked for near the box first, so that "Send feedback" somewhere else is not pressed.
+                    for (let box = findInput(), i = 0; box && box !== document.body && i < 9; box = box.parentElement, i++) {
+                        const near = Array.from(box.querySelectorAll(LOOSE)).filter(b => !/feedback|link|invite/i.test(b.getAttribute('aria-label') || ''));
+                        if (near.length) return near.find(usable) || 'WAIT';
                     }
                     return null;
                 };
-                const input = findInput();
-                if (!input) return 'NO_INPUT';
-
-                if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-                    input.focus();
-                    setNativeValue(input, promptText);
-                } else {
-                    setEditable(input, promptText);
-                }
-
-                // The button may need time, for example while a file is uploading. Pressed again
-                // only if the message is clearly still waiting in the box.
-                const btnSelectors = [
-                    'button[data-testid="send-button"]',
-                    'button[aria-label="Send prompt"]',
-                    'button[aria-label="Send message"]',
-                    'button[aria-label*="Send" i]',
-                    'button[aria-label*="Submit" i]',
-                    'button.send-button',
-                    'button[jslog^="173899"]',
-                    'button[type="submit"]',
-                    'div[role="button"][aria-label*="Send" i]'
-                ];
-                const squeeze = t => t.replace(/\s+/g, '');
-                const waiting = () => {
-                    const el = findInput();
-                    if (!el) return false;
-                    return squeeze(el.value || el.innerText || '').includes(squeeze(promptText).slice(0, 40));
+                // How often the end of the message stands on the page, outside the box to write in.
+                const shown = () => {
+                    const box = findInput();
+                    const all = squeeze(document.body.textContent), own = textOf(box);
+                    return all.split(tail).length - (own.includes(tail) ? own.split(tail).length - 1 : 0);
                 };
-                let looks = 0, presses = 0, rest = 0;
-                const timer = setInterval(function() {
-                    if (++looks > 80 || (presses > 0 && !waiting())) return clearInterval(timer);
-                    if (rest > 0) { rest--; return; }
-                    if (presses >= 3) return clearInterval(timer);
-                    for (const sel of btnSelectors) {
-                        for (const b of document.querySelectorAll(sel)) {
-                            if (!b.disabled && b.getAttribute('aria-disabled') !== 'true') {
-                                presses++;
-                                rest = 8;
-                                b.click();
-                                return;
-                            }
+                const busy = () => Array.from(document.querySelectorAll('button[data-testid="stop-button"],button[aria-label^="Stop" i]')).some(b => usable(b) && !/shar|dictat|voice|record/i.test(b.getAttribute('aria-label') || ''));
+                const until = async (test, ms) => { for (let t = 0; t < ms; t += 150) { if (test()) return true; await sleep(150); } return test(); };
+
+                (async () => {
+                    let pressed = false;
+                    // The page can be waiting for an answer to its own question. Then the answer goes there.
+                    const asked = askCard();
+                    if (asked) {
+                        const open = () => { const c = askCard(); return c && c.question === asked.question ? c : null; };
+                        let left = squeeze(promptText), picked = asked.options.filter(o => squeeze(o.label) === left);
+                        if (!picked.length && asked.multi) {
+                            picked = asked.options.slice().sort((a, b) => b.label.length - a.label.length).filter(o => { const had = left.includes(squeeze(o.label)); if (had) left = left.replace(squeeze(o.label), ''); return had; });
+                            if (left) picked = [];
+                        }
+                        if (picked.length) {
+                            for (const o of picked) { o.press.click(); await sleep(250); }
+                            if (await until(() => !open(), asked.multi ? 300 : 2000)) { job.state = 'SENT'; return; }
+                            const now = open();
+                            if (now && now.submit) now.submit.click();
+                            if (await until(() => !open(), 5000)) { job.state = 'SENT'; return; }
+                        }
+                        const now = open();
+                        if (now && now.input) {
+                            type(now.input, 0);
+                            await sleep(500);
+                            const ready = open();
+                            if (ready && ready.submit && usable(ready.submit)) ready.submit.click();
+                            else now.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                            if (await until(() => !open(), 6000)) { job.state = 'SENT'; return; }
                         }
                     }
-                    if (looks < 12 || presses > 0 || document.querySelector(btnSelectors.join(','))) return;
-                    presses++;
-                    rest = 8;
-                    (findInput() || input).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-                }, 350);
-
-                return 'SENT';
+                    for (let round = 0; round < 4; round++) {
+                        if (!await until(findInput, 10000)) { job.why = 'no box'; break; }
+                        const before = shown(), url = location.href, wasBusy = busy();
+                        if (!holds()) {
+                            type(findInput(), round % 3);
+                            // A page that is still starting can empty the box again.
+                            await until(holds, 1200);
+                            await sleep(350);
+                            if (!holds()) { job.why = 'text did not stay'; await sleep(700); continue; }
+                        }
+                        let gone = false;
+                        // A file that is still uploading keeps the button off.
+                        for (let t = 0, none = 0; t < 60000 && !gone; ) {
+                            const b = button();
+                            if (b === 'WAIT') { await sleep(250); t += 250; continue; }
+                            if (!b && ++none < 12) { await sleep(250); t += 250; continue; }
+                            pressed = true;
+                            if (b) b.click();
+                            else findInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                            gone = await until(() => !holds(), 2500);
+                            t += 12000;
+                        }
+                        if (!gone) { job.why = pressed ? 'the button did nothing' : 'no button'; break; }
+                        if (await until(() => shown() > before || (busy() && !wasBusy) || location.href !== url, 9000)) { job.state = 'SENT'; return; }
+                        // Sent once more at most: it may have arrived without a trace.
+                        if (round > 0) { job.state = 'UNSURE'; return; }
+                        job.why = 'message did not appear';
+                    }
+                    job.state = 'FAILED';
+                })().catch(e => { job.why = String(e).slice(0, 80); job.state = 'FAILED'; });
+                return 'STARTED';
             })();
         """.trimIndent()
     }
 
+    /** "state" is RUNNING, SENT, UNSURE or FAILED, and LOST when the page was loaded again meanwhile. */
+    fun buildSendStateJs(run: String): String =
+        "JSON.stringify((window.__limeSend || {}).run === ${JSONObject.quote(run)} ? window.__limeSend : { state: 'LOST', why: 'page was reloaded' })"
+
+    /** Presses the page's own stop button. */
+    fun buildStopJs(): String =
+        "(function() { const b = Array.from(document.querySelectorAll('button[data-testid=\"stop-button\"], button[aria-label^=\"Stop\" i]')).find(b => b.getBoundingClientRect().width > 0 && !/shar|dictat|voice|record/i.test(b.getAttribute('aria-label') || '')); if (b) b.click(); })()"
+
+    private const val ASK_JS = """
+        // A card with a question and answers to tap, the way the AIs ask back. Its place and its
+        // names differ on every site, so it is known by its shape: a question, rows with the
+        // numbers 1, 2, 3 or with round or square boxes, and something to write in or to press.
+        const askCard = () => {
+            const flat = t => (t || '').replace(/\s+/g, ' ').trim();
+            const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+            const parts = e => {
+                const out = [];
+                const w = document.createTreeWalker(e, 4);
+                for (let t = w.nextNode(); t; t = w.nextNode()) {
+                    if (flat(t.data) && !t.parentElement.closest('mat-icon,svg,style,script,.google-symbols,.material-icons,.material-symbols-outlined,.sr-only,.cdk-visually-hidden')) out.push(flat(t.data));
+                }
+                return out;
+            };
+            const OFF = 'nav,aside,header,pre,table,[role="toolbar"],[role="menu"],.markdown,message-content,.font-claude-response,.font-claude-message,[data-message-author-role],[data-turn="user"],user-query';
+            const WRITE = 'textarea,input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]):not([type="file"]),[contenteditable="true"]';
+            const PRESS = 'button,[role="button"],label,[role="radio"],[role="checkbox"],[role="option"],[role="menuitemradio"],a';
+            const groups = [];
+            const no = e => { const m = parts(e)[0]; return m && /^\d{1,2}[.)]?$/.test(m) ? parseInt(m) : 0; };
+            for (const badge of document.body.querySelectorAll('*')) {
+                if (badge.children.length > 0 || !/^1[.)]?$/.test(flat(badge.textContent)) || badge.closest(OFF) || !seen(badge)) continue;
+                for (let row = badge, i = 0; row.parentElement && i < 6; row = row.parentElement, i++) {
+                    if (parts(row).length < 2) continue;
+                    const rows = Array.from(row.parentElement.children).filter(c => no(c) && parts(c).length > 1);
+                    if (rows.length > 1 && rows.every((r, n) => no(r) === n + 1)) { groups.push(rows); break; }
+                    if (parts(row).length > 6) break;
+                }
+            }
+            if (!groups.length) {
+                const all = Array.from(document.body.querySelectorAll('[role="radio"],[role="checkbox"],[role="option"],input[type="radio"],input[type="checkbox"]'))
+                    .map(e => e.tagName === 'INPUT' ? e.closest('label') || e.parentElement : e).filter(e => !e.closest(OFF) && seen(e) && parts(e).length);
+                if (all.length > 1) groups.push(all);
+            }
+            // Plain buttons in a row, when nothing better is there. Suggestions over the usual box are not meant.
+            const loose = !groups.length;
+            if (loose) {
+                const lists = new Map();
+                for (const e of document.body.querySelectorAll('button,[role="button"]')) {
+                    if (e.closest(OFF) || !seen(e) || !/\p{L}{2}/u.test(parts(e).join(' '))) continue;
+                    let box = e.parentElement;
+                    if (box.children.length === 1 && box.parentElement) box = box.parentElement;
+                    lists.set(box, (lists.get(box) || []).concat(e));
+                }
+                lists.forEach(l => { if (l.length > 1) groups.push(l); });
+            }
+            for (const rows of groups) {
+                const inRows = e => rows.some(r => r.contains(e));
+                let card = rows[0].parentElement;
+                for (let i = 0; card && card !== document.body && i < 7; card = card.parentElement, i++) {
+                    if (!rows.every(r => card.contains(r))) continue;
+                    const before = [];
+                    const w = document.createTreeWalker(card, 4);
+                    for (let t = w.nextNode(); t && !rows[0].contains(t); t = w.nextNode()) {
+                        const own = t.parentElement;
+                        if (flat(t.data) && !own.closest('button,[role="button"],mat-icon,svg,style,script,.sr-only,.cdk-visually-hidden') && !/^\d+ ?(?:of|\/) ?\d+$/i.test(flat(t.data))) before.push(flat(t.data));
+                    }
+                    const question = before.join(' ').trim();
+                    if (question.length > 600 || card.querySelector('message-content,.markdown,.font-claude-response,[data-message-author-role]')) break;
+                    const input = Array.from(card.querySelectorAll(WRITE)).find(seen) || null;
+                    const buttons = Array.from(card.querySelectorAll('button,[role="button"]')).filter(b => !inRows(b) && seen(b));
+                    if (loose && card.querySelector('rich-textarea,#prompt-textarea,.ProseMirror,.ql-editor,[data-lexical-editor]')) break;
+                    if (question.length < 2 || (!input && !buttons.length)) continue;
+                    if (loose && !input && !buttons.some(b => /submit|skip|dismiss|close/i.test((b.getAttribute('aria-label') || '') + parts(b).join(' ')))) continue;
+                    if (!no(rows[0]) && !/[?؟]/.test(question)) break;
+                    const name = b => flat((b.getAttribute('aria-label') || '') + ' ' + parts(b).join(' '));
+                    const submit = buttons.filter(b => rows[0].compareDocumentPosition(b) & 4).filter(b => !/close|dismiss|cancel|skip|back|previous|mic|voice|attach|upload/i.test(name(b))).pop() || null;
+                    const options = rows.filter(r => !r.querySelector(WRITE)).map(r => {
+                        const label = parts(r).slice(no(r) ? 1 : 0);
+                        return { row: r, press: r.matches(PRESS) ? r : r.querySelector(PRESS + ',input') || r, label: label.join(' ') };
+                    }).filter(o => o.label && !/^(?:something else|other|others|skip|add something else)\W*$/i.test(o.label));
+                    if (options.length < 1) break;
+                    const multi = rows.some(r => r.matches('[role="checkbox"]') || r.querySelector('[role="checkbox"],input[type="checkbox"]'));
+                    return { card: card, question: question, options: options, multi: multi, input: input, submit: submit };
+                }
+            }
+            return null;
+        };
+    """
+
     /**
      * Reads the newest answer the way it looks on the page. Pictures come as numbers, and
-     * [buildGrabPictureJs] gets them.
+     * [buildGrabPictureJs] gets them. [seenBefore] is how often the end of the message was on the
+     * page before it was sent.
      */
-    fun buildReadLatestResponseJs(engineIndex: Int, promptAnchor: String = ""): String {
+    fun buildReadLatestResponseJs(engineIndex: Int, promptAnchor: String = "", seenBefore: Int = 0): String {
         val anchorJson = JSONObject.quote(promptAnchor)
         return """
             (function() {
                 try {
                     $TO_MARKDOWN_JS
+                    $ASK_JS
                     const idx = $engineIndex;
                     const anchor = $anchorJson;
                     const outermost = list => list.filter(n => !list.some(o => o !== n && o.contains(n)));
@@ -610,7 +741,7 @@ object JsOrchestratorEngine {
                             'div[data-is-streaming]',
                             '.standard-markdown',
                             '[data-testid="chat-message-content"]'
-                        ] : ['.ds-assistant-message-main-content', '.ds-markdown', '.markdown-body'];
+                        ] : [];
                         for (const sel of selectorList) {
                             nodes = outermost(Array.from(document.querySelectorAll(sel)).filter(filled));
                             if (nodes.length > 0) break;
@@ -634,23 +765,57 @@ object JsOrchestratorEngine {
                     // The site may have been renamed. The answer is then what comes after the message.
                     // Not for Gemini: its page text around the answer is buttons and notices.
                     const editor = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).filter(e => !(last && last.contains(e))).pop();
-                    if (!latestText && idx !== 1 && anchor && anchor.length >= 3) {
-                        const container = document.querySelector('main') || document.body;
-                        const flat = t => (t || '').replace(/\s+/g, ' ');
-                        let at = container;
-                        for (let next = at; next; ) { at = next; next = Array.from(at.children).filter(c => flat(c.textContent).includes(flat(anchor)) && !(editor && c.contains(editor) && c.children.length === 0)).pop(); }
+                    const container = document.querySelector('main') || document.body;
+                    const flat = t => (t || '').replace(/\s+/g, ' ').trim();
+                    // Every place that has the end of the message, oldest first. The same words can stand
+                    // there from an earlier time, and an answer can repeat them, so the first new one counts.
+                    const places = [];
+                    if (anchor) {
+                        const wanted = flat(anchor);
+                        const short = wanted.length < 12;
+                        const fits = t => short ? t.startsWith(wanted) && t.length <= wanted.length + 10 : t.includes(wanted);
+                        const look = at => {
+                            let found = false;
+                            for (const c of at.children) {
+                                if (/^(?:SCRIPT|STYLE|NAV|ASIDE|BUTTON|TEXTAREA|SVG)$/i.test(c.tagName) || c === editor || !flat(c.textContent).includes(wanted)) continue;
+                                found = look(c) || found;
+                            }
+                            if (!found && at !== container && !(editor && (at.contains(editor) || editor.contains(at))) && fits(flat(at.textContent))) { places.push(at); found = true; }
+                            return found;
+                        };
+                        look(container);
+                    }
+                    const question = places.length ? places[Math.min($seenBefore, places.length - 1)] : null;
+                    let after = false;
+                    const card = askCard();
+                    if (last && question) after = Boolean(question.compareDocumentPosition(last) & 4);
+                    if (!latestText && idx !== 1 && question) {
+                        // Times and "Seen" under a message are no answer.
+                        const real = t => t.split('\n').filter(l => !/^\W*(?:(?:today|yesterday)?,? ?\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?|just now|sent|seen|delivered|read|edited|sending\W*)\W*$/i.test(l)).join('\n').trim();
+                        let at = question;
                         for (; at && at !== container && !latestText; at = at.parentElement) {
                             const rest = [];
-                            for (let e = at.nextElementSibling; e; e = e.nextElementSibling) if (!(editor && (e.contains(editor) || editor.contains(e)))) rest.push(e);
-                            latestText = rest.map(toMarkdown).filter(t => t).join('\n\n');
+                            for (let e = at.nextElementSibling; e; e = e.nextElementSibling) if (!(editor && (e.contains(editor) || editor.contains(e))) && !(card && e.contains(card.card))) rest.push(e);
+                            latestText = rest.map(e => real(toMarkdown(e))).filter(t => t).join('\n\n');
                         }
-                        latestText = latestText.replace(/^(?:ChatGPT|Claude|DeepSeek) said:\s*/i, '').replace(/\s*(?:ChatGPT|Claude|DeepSeek) (?:is AI and )?can make mistakes[^\n]*$/i, '').trim();
-                        if (latestText) count = Math.max(count, 1);
+                        latestText = latestText.replace(/^(?:ChatGPT|Claude|Muse) said:\s*/i, '').replace(/\s*(?:ChatGPT|Claude|Muse) (?:is AI and )?can make mistakes[^\n]*$/i, '').trim();
+                        after = latestText.length > 0;
+                        if (after) count = Math.max(count, 1);
+                    }
+                    const guessed = !last && after;
+
+                    const asking = card;
+                    let ask = '';
+                    if (asking) {
+                        const safe = t => t.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                        ask = '<LimeAsk question="' + safe(asking.question) + '"' + (asking.multi ? ' many="1"' : '') + '>' +
+                            asking.options.map(o => '<LimeOption label="' + safe(o.label) + '"/>').join('') + '</LimeAsk>';
+                        latestText = latestText.replace(/^\W*waiting for your (?:answer|response|reply)\W*$/i, '');
                     }
 
                     // Suggested next messages stand between the answer and the box to write in.
                     let next = [];
-                    if (last && editor && idx !== 1) {
+                    if (last && editor && !ask && idx !== 1 && idx !== 3) {
                         const top = editor.getBoundingClientRect().top;
                         const seen = new Map();
                         for (const b of document.querySelectorAll('main button, main [role="button"]')) {
@@ -666,21 +831,61 @@ object JsOrchestratorEngine {
                         next = Array.from(seen.values()).filter(l => l.length >= 2).pop() || [];
                     }
 
-                    const stopBtn = document.querySelector(
-                        'button[data-testid="stop-button"], button[aria-label="Stop"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"]'
-                    );
+                    const stopBtn = Array.from(document.querySelectorAll('button[data-testid="stop-button"], button[aria-label^="Stop" i], [role="button"][aria-label^="Stop" i]'))
+                        .some(b => !/shar|dictat|voice|record/i.test(b.getAttribute('aria-label') || '') && b.getBoundingClientRect().width > 0);
                     const marked = Boolean(document.querySelector('div[data-is-streaming="true"], [data-talvt-turn-state="in_progress"], [data-d-streaming-reveal]'));
                     const geminiTurns = document.querySelectorAll('[data-test-id="model-response"][data-turn-status]');
                     const geminiBusy = geminiTurns.length > 0 && geminiTurns[geminiTurns.length - 1].getAttribute('data-turn-status') !== 'settled';
+
+                    const streaming = stopBtn || marked || geminiBusy;
+
+                    // What the page says while it works: "Thinking", file names, "Creating image" and so on.
+                    const activity = [];
+                    if (question && guessed) {
+                        // The first words are often only "Thinking".
+                        if (streaming && latestText.length < 60 && !latestText.includes('\n')) { activity.push(latestText); latestText = ''; }
+                    } else if (idx !== 3) {
+                        const mine = Array.from(document.querySelectorAll('user-query, [data-test-id="user-query"], [data-message-author-role="user"], [data-turn="user"], [data-testid="user-message"]')).pop();
+                        const start = mine && !(question && (mine.contains(question) || mine.compareDocumentPosition(question) & 4)) ? mine : question;
+                        if (start) {
+                        const answers = nodes.filter(n => start.compareDocumentPosition(n) & 4);
+                        const skip = 'nav,aside,header,footer,form,script,style,svg,textarea,[role="toolbar"],[role="dialog"],[role="tooltip"],[aria-hidden="true"],message-actions,.sr-only,.cdk-visually-hidden';
+                        const walker = document.createTreeWalker(container, 4);
+                        walker.currentNode = start;
+                        const blocks = new Set();
+                        for (let t = walker.nextNode(), n = 0; t && n < 400; t = walker.nextNode(), n++) {
+                            const own = t.parentElement;
+                            if (!own || !t.data.trim() || start.contains(own) || (card && card.card.contains(own)) || own.closest(skip) || answers.some(a => a.contains(own)) || (editor && (own.contains(editor) || editor.contains(own)))) continue;
+                            let block = own;
+                            while (block.parentElement && /^inline/.test(getComputedStyle(block).display) && block.parentElement !== container) block = block.parentElement;
+                            if (blocks.has(block)) continue;
+                            blocks.add(block);
+                            const r = block.getBoundingClientRect();
+                            if (r.width < 4 || r.height < 4 || (editor && r.top >= editor.getBoundingClientRect().top - 4)) continue;
+                            let said = block.innerText || '';
+                            for (const icon of block.querySelectorAll('mat-icon,.google-symbols,.material-icons,.material-symbols-outlined')) said = said.replace(icon.innerText, '');
+                            for (const line of said.split('\n').map(flat)) {
+                                if (line.length < 2 || line.length > 160 || activity.includes(line) || !/[\p{L}\p{N}]/u.test(line)) continue;
+                                if (/^(?:show (?:thinking|more|less)|copy|copied|edit|share|retry|regenerate|sources?|good response|bad response|read aloud|more(?: actions)?|(?:chatgpt|gemini|claude)(?: said:?)?|you said:?)$|can make mistakes|double-check/i.test(line) || /^\d{1,2}[:.]\d{2}(?: ?[ap]m)?$/i.test(line)) continue;
+                                activity.push(line);
+                            }
+                        }
+                        }
+                    }
 
                     return JSON.stringify({
                         count: count,
                         text: latestText,
                         next: next.slice(0, 6),
-                        streaming: Boolean(stopBtn) || marked || geminiBusy
+                        ask: ask,
+                        asked: places.length,
+                        activity: activity.slice(-6),
+                        streaming: streaming,
+                        after: after,
+                        guessed: guessed
                     });
                 } catch (e) {
-                    return JSON.stringify({ count: 0, text: '', next: [], streaming: false, error: String(e) });
+                    return JSON.stringify({ count: 0, text: '', next: [], asked: 0, activity: [], streaming: false, error: String(e) });
                 }
             })();
         """.trimIndent()
@@ -693,10 +898,22 @@ object JsOrchestratorEngine {
             (function() {
                 const id = $idJson;
                 const p = (window.__limePics || {})[id];
-                if (!p) return JSON.stringify({ state: 'FAILED', src: '' });
+                if (!p) return JSON.stringify({ state: 'FAILED', all: [] });
                 if (!p.state) {
                     p.state = 'RUNNING';
-                    const LIMIT = 2000;
+                    // The page often shows a small copy. The biggest one comes first.
+                    p.all = [];
+                    if (p.src) {
+                        const sized = (p.src.match(/^(https:\/\/[\w.-]+\.(?:googleusercontent|ggpht)\.com\/[^=?]+)=[swh]\d+[\w-]*$/) || [])[1];
+                        if (sized) p.all.push(sized + '=s0', sized + '=s4096-rj', sized + '=s2048-rj');
+                        const wide = (p.el.getAttribute('srcset') || '').split(/,\s+/).map(x => x.trim().split(/\s+/)).filter(x => x[1]).sort((a, b) => parseFloat(b[1]) - parseFloat(a[1]))[0];
+                        if (wide) p.all.push(new URL(wide[0], location.href).href);
+                        const link = p.el.closest('a[href]');
+                        if (link && /\.(?:png|jpe?g|webp)(?:$|\?)/i.test(link.href)) p.all.push(link.href);
+                        p.all.push(p.src);
+                        p.all = Array.from(new Set(p.all));
+                    }
+                    const LIMIT = 4096;
                     const read = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = no; r.readAsDataURL(blob); });
                     const draw = (img, w, h, back) => {
                         const scale = Math.min(1, LIMIT / Math.max(w, h));
@@ -725,15 +942,20 @@ object JsOrchestratorEngine {
                             return draw(img, r.width * 2, r.height * 2, behind(el));
                         }
                         try {
-                            const mine = /^(blob:|data:)/.test(p.src) || new URL(p.src).origin === location.origin;
-                            const blob = await (await fetch(p.src, { credentials: mine ? 'include' : 'omit' })).blob();
-                            if (/^image\/(png|jpe?g|webp|gif)/.test(blob.type)) return await read(blob);
+                            for (const src of p.all) {
+                                try {
+                                    const mine = /^(blob:|data:)/.test(src) || new URL(src).origin === location.origin;
+                                    const r = await fetch(src, { credentials: mine ? 'include' : 'omit' });
+                                    const blob = r.ok ? await r.blob() : null;
+                                    if (blob && /^image\/(png|jpe?g|webp|gif)/.test(blob.type)) { p.full = src === p.all[0]; return await read(blob); }
+                                } catch (e) {}
+                            }
                         } catch (e) {}
                         if (tag !== 'IMG') throw 0;
                         return draw(el, el.naturalWidth || r.width * 2, el.naturalHeight || r.height * 2, '');
                     })().then(d => { p.data = d; p.state = d ? 'OK' : 'FAILED'; }, () => { p.state = 'FAILED'; });
                 }
-                return JSON.stringify({ state: p.state, size: (p.data || '').length, src: /^https:/.test(p.src || '') ? p.src : '' });
+                return JSON.stringify({ state: p.state, size: (p.data || '').length, full: Boolean(p.full), all: (p.all || []).filter(u => /^https:/.test(u)) });
             })();
         """.trimIndent()
     }
@@ -749,6 +971,7 @@ object JsOrchestratorEngine {
         return """
             (function() {
                 try {
+                    $ASK_JS
                     const url = (window.location.href || '').toLowerCase();
                     const bodyText = (document.body ? document.body.innerText : '').slice(0, 2500).toLowerCase();
 
@@ -763,16 +986,17 @@ object JsOrchestratorEngine {
                         'div[contenteditable="true"][role="textbox"]',
                         'div[contenteditable="true"]'
                     ];
-                    let hasInput = false;
-                    for (const sel of inputSelectors) {
-                        if (document.querySelector(sel)) { hasInput = true; break; }
-                    }
+                    // A page that is about to be replaced must not get the message any more.
+                    const old = window.__limeOld === true;
+                    // A question card can take the place of the box.
+                    const hasInput = !old && document.readyState !== 'loading' && (inputSelectors.some(sel => document.querySelector(sel)) || Boolean(askCard()));
 
-                    const hasCaptcha = Boolean(
+                    // Sites also keep hidden checks on pages that work well.
+                    const hasCaptcha = !old && !hasInput && (Boolean(
                         document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], #challenge-running')
-                    ) || bodyText.includes('verify you are human') || bodyText.includes('checking if the site connection is secure');
+                    ) || bodyText.includes('verify you are human') || bodyText.includes('checking if the site connection is secure'));
 
-                    const needsLogin = !hasInput && (
+                    const needsLogin = !old && !hasInput && document.readyState !== 'loading' && (
                         url.includes('login') || url.includes('signin') || url.includes('auth') ||
                         bodyText.includes('log in') || bodyText.includes('sign in') || bodyText.includes('welcome back')
                     );
@@ -784,9 +1008,10 @@ object JsOrchestratorEngine {
                         'a[href*="ServiceLogin"], a[href*="/auth/login"], [data-testid="login-button"], a, button'
                     )).some(el => visible(el) && (
                         el.matches('a[href*="ServiceLogin"], a[href*="/auth/login"], [data-testid="login-button"]') ||
-                        /^(log in|login|sign in)$/i.test((el.innerText || '').trim())
+                        /^(log in|login|sign in|continue with (?:facebook|instagram|email|meta))$/i.test((el.innerText || '').trim())
                     ));
 
+                    // Only looked at when no answer comes, because old chats can hold these words too.
                     const rateLimited = bodyText.includes("you've reached") ||
                         bodyText.includes('usage limit') ||
                         bodyText.includes('too many requests') ||
@@ -923,6 +1148,23 @@ object JsOrchestratorEngine {
                     }
                 }
                 return { state: out.some(m => !m.user) ? 'OK' : 'NONE', messages: out };
+            });
+        })();
+    """.trimIndent()
+
+    /** Deletes one chat from the Gemini account. "state" is OK when it is gone. */
+    fun buildDeleteGeminiChatJs(chatId: String): String = """
+        (function() {
+            $GEMINI_REQUEST_JS
+            const chat = ${JSONObject.quote(chatId)};
+            return runJob('delete ' + chat, async () => {
+                // The answer to this request can be empty, so the list tells whether it worked.
+                let problem = null;
+                await ask('GzXR5e', ['c_' + chat]).catch(e => { problem = e; });
+                if (problem && problem.message !== 'E0') throw problem;
+                const left = await ask('hNvQHb', ['c_' + chat, 1, null, 1, [1], [4], null, 1])
+                    .catch(e => { if (problem && !/^E/.test(e.message)) throw e; return []; });
+                return left.some(d => Array.isArray(d[0]) && d[0].length) ? { state: 'FAILED', code: 'STILL' } : { state: 'OK' };
             });
         })();
     """.trimIndent()

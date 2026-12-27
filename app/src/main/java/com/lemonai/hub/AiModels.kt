@@ -17,7 +17,7 @@ data class ChatMessage(
     val zipFile: File? = null,
     val zipFileCount: Int = 0,
     val zipSaved: Boolean = false,
-    /** One line about how the answer was made, for example "Planned, built and reviewed". */
+    /** One line about how the answer was made, for example "Gemini". */
     val summary: String = "",
     /** Longer notes shown when the summary is tapped. */
     val details: String = "",
@@ -45,7 +45,7 @@ object EngineConfigStore {
         AiEngineConfig(IDX_CHATGPT, "ChatGPT", "https://chatgpt.com"),
         AiEngineConfig(IDX_GEMINI, "Gemini", "https://gemini.google.com"),
         AiEngineConfig(IDX_CLAUDE, "Claude", "https://claude.ai"),
-        AiEngineConfig(IDX_EXTRA, "DeepSeek", "https://chat.deepseek.com")
+        AiEngineConfig(IDX_EXTRA, "Muse", "https://muse.ai/")
     )
 
     fun loadEngines(context: Context): MutableList<AiEngineConfig> {
@@ -54,7 +54,8 @@ object EngineConfigStore {
             AiEngineConfig(
                 index = d.index,
                 name = d.name,
-                url = p.getString("url_${d.index}", d.url) ?: d.url
+                // Muse took the place of DeepSeek, whose address can still be saved.
+                url = p.getString("url_${d.index}", null)?.takeIf { "deepseek" !in it } ?: d.url
             )
         }.toMutableList()
     }

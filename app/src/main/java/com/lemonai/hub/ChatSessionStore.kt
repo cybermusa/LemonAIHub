@@ -17,7 +17,7 @@ data class ChatSession(
         "https://chatgpt.com",
         "https://gemini.google.com/app",
         "https://claude.ai/new",
-        "https://chat.deepseek.com"
+        "https://muse.ai/"
     ),
     /** Where files made in this chat go, or blank when they stay on the phone. */
     var pushRepo: String = "",
@@ -30,7 +30,11 @@ data class ChatSession(
     var projectId: String = "",
     /** Which AIs already know the project, and which version of it. */
     var projectSeen: String = "",
-    var pinned: Boolean = false
+    var pinned: Boolean = false,
+    /** The chats in the user's accounts that belong to this one, by number of the AI. Only what LimeAI saw itself. */
+    val accountChats: MutableMap<Int, String> = mutableMapOf(),
+    /** The user gave this chat its name. */
+    var named: Boolean = false
 )
 
 /** All AIs work together. */
@@ -82,7 +86,8 @@ object ChatSessionStore {
                 val urls = mutableListOf<String>()
                 val urlArr = obj.optJSONArray("engineUrls") ?: JSONArray()
                 for (k in 0 until urlArr.length()) {
-                    urls.add(urlArr.optString(k, ""))
+                    // DeepSeek had the place that Muse has now.
+                    urls.add(urlArr.optString(k, "").takeUnless { "deepseek" in it }.orEmpty())
                 }
                 while (urls.size < 4) urls.add(EngineConfigStore.defaults[urls.size].url)
 
@@ -100,7 +105,11 @@ object ChatSessionStore {
                         team = obj.optString("team"),
                         projectId = obj.optString("projectId"),
                         projectSeen = obj.optString("projectSeen"),
-                        pinned = obj.optBoolean("pinned")
+                        pinned = obj.optBoolean("pinned"),
+                        accountChats = (obj.optJSONObject("accountChats") ?: JSONObject()).let { o ->
+                            o.keys().asSequence().mapNotNull { k -> k.toIntOrNull()?.let { it to o.getString(k) } }.toMap(mutableMapOf())
+                        },
+                        named = obj.optBoolean("named")
                     )
                 )
             }
@@ -129,6 +138,8 @@ object ChatSessionStore {
                 obj.put("projectId", s.projectId)
                 obj.put("projectSeen", s.projectSeen)
                 obj.put("pinned", s.pinned)
+                obj.put("accountChats", JSONObject().apply { s.accountChats.forEach { (k, v) -> put(k.toString(), v) } })
+                obj.put("named", s.named)
 
                 val msgArr = JSONArray()
                 s.messages.forEach { m ->
