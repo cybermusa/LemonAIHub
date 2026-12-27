@@ -1,27 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Vibrant Premium Lemon Green Theme Palette -->
-    <color name="lemon_primary">#64B816</color>
-    <color name="lemon_primary_dark">#275A08</color>
-    <color name="lemon_primary_bright">#9BE82C</color>
+    <!-- Refined Modern Lemon Green Theme Palette -->
+    <color name="lemon_primary">#62B814</color>
+    <color name="lemon_primary_dark">#245406</color>
+    <color name="lemon_primary_mid">#7FD428</color>
+    <color name="lemon_soft_surface">#EFFBD7</color>
+    <color name="lemon_bg">#F8FDF0</color>
+    <color name="lemon_surface">#FFFFFF</color>
+    <color name="lemon_border">#D5EEAA</color>
+    <color name="lemon_chip_bg">#E4F7BF</color>
+
+    <color name="lemon_text_primary">#162E09</color>
+    <color name="lemon_text_secondary">#4A6B37</color>
+    <color name="lemon_text_hint">#7B9968</color>
+
+    <color name="bubble_user_bg">#62B814</color>
+    <color name="bubble_user_text">#FFFFFF</color>
+    <color name="bubble_ai_bg">#FFFFFF</color>
+    <color name="bubble_ai_border">#D5EEAA</color>
+
+    <color name="status_live">#16A34A</color>
+    <color name="status_working">#CA8A04</color>
+    <color name="status_loading">#CA8A04</color>
+    <color name="status_error">#DC2626</color>
+    <color name="white">#FFFFFF</color>
+
+    <!-- Backward-compatible aliases for in-place repo updates -->
+    <color name="lemon_primary_bright">#7FD428</color>
     <color name="lemon_header_start">#BDF658</color>
     <color name="lemon_header_end">#8FE026</color>
     <color name="lemon_accent">#C6FF00</color>
-
-    <color name="lemon_bg">#F7FDEA</color>
-    <color name="lemon_surface">#FFFFFF</color>
-    <color name="lemon_surface_tint">#ECFACD</color>
+    <color name="lemon_surface_tint">#EFFBD7</color>
     <color name="lemon_tab_active">#FFFFFF</color>
     <color name="lemon_tab_inactive">#59FFFFFF</color>
-    <color name="lemon_border">#BEE974</color>
-    <color name="lemon_badge_bg">#275A08</color>
-
-    <color name="lemon_text_primary">#143007</color>
-    <color name="lemon_text_secondary">#345C1D</color>
-    <color name="lemon_text_hint">#6C8F56</color>
-
-    <color name="status_live">#16A34A</color>
-    <color name="status_loading">#EAB308</color>
-    <color name="status_error">#DC2626</color>
-    <color name="white">#FFFFFF</color>
+    <color name="lemon_badge_bg">#245406</color>
 </resources>

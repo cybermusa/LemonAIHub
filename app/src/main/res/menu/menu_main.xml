@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/menu_engines"
+        android:title="AI Engines (Login &amp; Live View)" />
+    <item
+        android:id="@+id/menu_mode_pipeline"
+        android:title="Mode: Auto Team Pipeline (Default)" />
+    <item
+        android:id="@+id/menu_mode_direct"
+        android:title="Mode: Direct Single AI (Gemini)" />
+    <item
+        android:id="@+id/menu_settings"
+        android:title="Engine URLs &amp; Gemini Model" />
+    <item
+        android:id="@+id/menu_clear_chat"
+        android:title="Clear Chat History" />
+</menu>

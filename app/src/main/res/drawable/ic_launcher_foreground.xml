@@ -4,23 +4,22 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Stylish Citrus 4-Node AI Spark Icon -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M54,24C61,39 69,47 84,54C69,61 61,69 54,84C47,69 39,61 24,54C39,47 47,39 54,24Z" />
     <path
-        android:fillColor="#275A08"
-        android:pathData="M54,44m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+        android:fillColor="#245406"
+        android:pathData="M54,49m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
     <path
-        android:fillColor="#F4FF81"
+        android:fillColor="#E9FF70"
         android:pathData="M34,34m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
     <path
-        android:fillColor="#F4FF81"
+        android:fillColor="#E9FF70"
         android:pathData="M74,34m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
     <path
-        android:fillColor="#F4FF81"
+        android:fillColor="#E9FF70"
         android:pathData="M34,74m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
     <path
-        android:fillColor="#F4FF81"
+        android:fillColor="#E9FF70"
         android:pathData="M74,74m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
 </vector>
