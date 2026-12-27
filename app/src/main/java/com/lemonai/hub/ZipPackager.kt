@@ -37,7 +37,7 @@ object ZipPackager {
         }
 
         if (extractedFiles.isEmpty()) return null
-        extractedFiles[RESPONSE_FILE] = responseText
+        extractedFiles[RESPONSE_FILE] = MarkdownText.readable(responseText)
 
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "LimeAI")
         dir.mkdirs()

@@ -46,6 +46,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doAfterTextChanged
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -55,6 +56,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.lemonai.hub.databinding.ActivityMainBinding
 import com.lemonai.hub.databinding.DialogGithubBinding
 import com.lemonai.hub.databinding.DialogInputBinding
+import com.lemonai.hub.databinding.DialogPictureBinding
 import com.lemonai.hub.databinding.DialogRepoBinding
 import com.lemonai.hub.databinding.DialogUrlsBinding
 import com.lemonai.hub.databinding.SheetModeBinding
@@ -83,6 +85,10 @@ class MainActivity : AppCompatActivity() {
     private data class StagedAttachment(val uri: Uri, val name: String, val mimeType: String)
 
     private lateinit var binding: ActivityMainBinding
+    private lateinit var projectScreens: ProjectScreens
+    private var searchOnOpen = false
+    private var pinnedClosed = false
+    private var allChatsShown = false
     private lateinit var settings: Settings
     private lateinit var engines: MutableList<AiEngineConfig>
     private lateinit var chatAdapter: ChatAdapter
@@ -137,6 +143,12 @@ class MainActivity : AppCompatActivity() {
             renderAttachmentChips()
         }
 
+    private val projectFilePicker =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val project = projectScreens.open
+            if (result.resultCode == RESULT_OK && project != null) addToProject(project, extractUris(result.data))
+        }
+
     private val voiceLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
@@ -166,6 +178,7 @@ class MainActivity : AppCompatActivity() {
 
         engines = EngineConfigStore.loadEngines(this)
         initChatSessions()
+        projectScreens = ProjectScreens(this, binding.projectsLayer, projectHost)
         setupInsets()
         setupChatList()
         setupTopBar()
@@ -184,13 +197,19 @@ class MainActivity : AppCompatActivity() {
             AppUpdater.checkForUpdate(this, mainScope, showNoUpdateToast = false)
         } else {
             binding.etPrompt.setText(savedInstanceState.getString("prompt").orEmpty())
-            if (savedInstanceState.getBoolean("settings")) showSettingsLayer() else showChatLayer()
+            when {
+                savedInstanceState.getBoolean("settings") -> showSettingsLayer()
+                savedInstanceState.getBoolean("projects") -> showProjects(projectScreens.find(savedInstanceState.getString("project").orEmpty()))
+                else -> showChatLayer()
+            }
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("settings", binding.settingsLayer.isVisible)
+        outState.putBoolean("projects", binding.projectsLayer.root.isVisible)
+        outState.putString("project", projectScreens.open?.id)
         outState.putString("prompt", binding.etPrompt.text?.toString().orEmpty())
     }
 
@@ -247,6 +266,9 @@ class MainActivity : AppCompatActivity() {
             val bottom = maxOf(bars.bottom, ime.bottom)
             binding.rootContainer.setPadding(bars.left, bars.top, bars.right, bottom)
             binding.drawer.setPadding(bars.left, bars.top, 0, bottom)
+            // A strip of the chat stays in view beside the menu, also on wide screens.
+            val width = minOf((resources.displayMetrics.widthPixels * 0.86f).toInt(), dp(350)) + bars.left
+            if (binding.drawer.layoutParams.width != width) binding.drawer.updateLayoutParams { this.width = width }
             WindowInsetsCompat.CONSUMED
         }
     }
@@ -258,6 +280,7 @@ class MainActivity : AppCompatActivity() {
                 when {
                     binding.drawerLayout.isDrawerOpen(GravityCompat.START) -> binding.drawerLayout.closeDrawers()
                     engineLayerOpen && page?.canGoBack() == true -> page.goBack()
+                    binding.projectsLayer.root.isVisible -> projectScreens.back()
                     engineLayerOpen || binding.settingsLayer.isVisible -> showChatLayer()
                     else -> moveTaskToBack(true)
                 }
@@ -272,6 +295,8 @@ class MainActivity : AppCompatActivity() {
         val leftEngines = engineLayerOpen
         engineLayerOpen = false
         binding.settingsLayer.isVisible = false
+        binding.projectsLayer.root.isVisible = false
+        binding.rootContainer.setBackgroundResource(R.drawable.bg_home)
         binding.chatLayer.bringToFront()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
         renderGreeting()
@@ -282,6 +307,8 @@ class MainActivity : AppCompatActivity() {
         engineLayerOpen = true
         selectEngineTab(index)
         binding.settingsLayer.isVisible = false
+        binding.projectsLayer.root.isVisible = false
+        binding.rootContainer.setBackgroundResource(R.color.bg)
         binding.engineLayer.bringToFront()
         binding.drawerLayout.closeDrawers()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
@@ -291,8 +318,23 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsLayer() {
         engineLayerOpen = false
         renderSettings()
+        binding.projectsLayer.root.isVisible = false
         binding.settingsLayer.isVisible = true
+        binding.rootContainer.setBackgroundResource(R.color.bg)
         binding.settingsLayer.bringToFront()
+        binding.drawerLayout.closeDrawers()
+        binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
+        hideKeyboard()
+    }
+
+    /** Opens one [project], or the list of all projects. */
+    private fun showProjects(project: Project? = null) {
+        engineLayerOpen = false
+        if (project == null) projectScreens.showList() else projectScreens.show(project)
+        binding.settingsLayer.isVisible = false
+        binding.projectsLayer.root.isVisible = true
+        binding.rootContainer.setBackgroundResource(R.color.bg)
+        binding.projectsLayer.root.bringToFront()
         binding.drawerLayout.closeDrawers()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
         hideKeyboard()
@@ -516,7 +558,13 @@ class MainActivity : AppCompatActivity() {
             binding.drawerLayout.openDrawer(GravityCompat.START)
             refreshGeminiChats(force = false)
         }
+        binding.btnTopSearch.setOnClickListener {
+            searchOnOpen = true
+            binding.drawerLayout.openDrawer(GravityCompat.START)
+        }
+        binding.btnTopProjects.setOnClickListener { showProjects() }
         binding.btnNewChat.setOnClickListener { if (!busy()) startNewChat() }
+        binding.tvChatProject.setOnClickListener { projectScreens.find(currentSession.projectId)?.let(::showProjects) }
         binding.btnMode.setOnClickListener { showModeSheet() }
     }
 
@@ -567,8 +615,6 @@ class MainActivity : AppCompatActivity() {
         }
         val name = settings.userName
         binding.tvGreeting.text = if (name.isEmpty()) part else "$part, $name"
-        binding.drawerName.text = name.ifEmpty { "Add your name" }
-        binding.tvInitial.text = name.take(1).uppercase().ifEmpty { "+" }
     }
 
     // ---------------------------------------------------------------- prompt bar
@@ -689,8 +735,8 @@ class MainActivity : AppCompatActivity() {
     /** What the AIs get to know when the result goes to GitHub. */
     private class GitHubContext(val note: String, val project: File?)
 
-    /** Returns the answer with all its files, or null when there is none. */
-    private suspend fun runAi(prompt: String, files: List<StagedAttachment>, github: GitHubContext? = null): String? =
+    /** Returns the answers with all their files, or null when there is none. */
+    private suspend fun runAi(prompt: String, files: List<StagedAttachment>, github: GitHubContext? = null): List<String>? =
         if (currentSession.mode == MODE_TEAM) runTeam(prompt, files, github) else runSingle(prompt, files, github)
 
     /** Runs one job at a time and always puts the screen back when it ends, fails or is stopped. */
@@ -738,140 +784,147 @@ class MainActivity : AppCompatActivity() {
         setSteps(steps.map { if (it.state == StepState.BUSY) it.copy(sub = note) else it })
     }
 
-    private fun teamSteps(at: Int, title: String, notes: List<String>): List<ProgressStep> {
-        val done = listOf("ChatGPT planned it", "Gemini wrote it", "Claude reviewed it")
-        val waiting = listOf("ChatGPT will plan it", "Gemini will write it", "Claude will review it")
-        return (0..2).map { i ->
+    /** Shows the steps around the one that is busy. The list in the chat has room for three. */
+    private fun showOrder(plan: List<TeamOrder.Step>, at: Int, title: String = "${engines[plan[at].engine].name} is working") {
+        val from = (at - 1).coerceIn(0, maxOf(0, plan.size - 3))
+        setSteps((from until minOf(plan.size, from + 3)).map { i ->
+            val name = engines[plan[i].engine].name
             when {
-                i < at -> ProgressStep(done[i], notes.getOrElse(i) { "" }, StepState.DONE)
+                i < at -> ProgressStep("$name is done", "", StepState.DONE)
                 i == at -> ProgressStep(title, "", StepState.BUSY)
-                else -> ProgressStep(waiting[i], "", StepState.WAITING)
+                else -> ProgressStep(if (i == at + 1) "$name is next" else "Then $name", "", StepState.WAITING)
             }
+        })
+    }
+
+    /** What was said in this chat since [engine] spoke last. Each AI only sees its own page. */
+    private fun unseenBy(engine: Int): String {
+        val messages = currentSession.messages
+        val since = messages.indexOfLast { it.engine == engine }
+        val current = messages.indexOfLast { it.isUser }
+        return messages.withIndex().filter { (i, m) ->
+            i > since && i != current && !m.isStatus && (m.isUser || m.engine >= 0 || since < 0)
+        }.joinToString("\n\n") { (_, m) ->
+            "### ${if (m.isUser) "User" else engines.getOrNull(m.engine)?.name ?: "Answer"}\n${MarkdownText.readable(m.text)}"
         }
     }
+
+    /** The user's own words first, and then what this AI has to know about the others. */
+    private suspend fun partRequest(plan: List<TeamOrder.Step>, at: Int, prompt: String, maker: Int, github: GitHubContext?): String {
+        val step = plan[at]
+        val name = engines[step.engine].name
+        var before = unseenBy(step.engine)
+        val note = github?.note.orEmpty()
+        if (plan.size == 1 && before.isEmpty()) return prompt + note
+        if (before.length > MAX_INLINE) {
+            val file = withContext(Dispatchers.IO) { File(cacheDir, "chat-so-far.md").apply { writeText(before) } }
+            injectLocalFileIntoWebView(step.engine, file, "text/markdown")
+            delay(1500)
+            before = "It is long, so it is attached as ${file.name}. Read that file first."
+        }
+        return buildString {
+            append(prompt).append(ProjectFiles.NOTE_START)
+            if (plan.size > 1) {
+                append("Several AIs work in this chat, and the user decides who does what. The order is ")
+                append(plan.joinToString(", ") { engines[it.engine].name }).append(". You are ").append(name).append(".")
+                if (step.part.isNotBlank()) append(" The user gave you this part: \"").append(step.part).append("\".")
+                append(" Do your part now and do all of it. Leave the other parts to the others.")
+                if (step.checks && maker >= 0) {
+                    append("\nYou look at the work of ${engines[maker].name}. If something in it has to be fixed, start your answer with $NEEDS_FIX and list every fix. ")
+                    append("${engines[maker].name} then fixes it and you look again. If all is well, leave that word out and tell the user your result.")
+                }
+            } else append("You are ").append(name).append(". Other AIs answered in this chat before you.")
+            append("\nAnswer in the language of the user.")
+            if (before.isNotEmpty()) append("\n\nThe chat before your turn:\n\n").append(before)
+            append(note)
+            append("\n\nNow it is your turn, $name.")
+        }
+    }
+
+    private suspend fun addPart(engine: Int, reply: String, details: String) {
+        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
+        addAnswer(reply, zip, engines[engine].name, details, engine)
+    }
+
+    private fun needsFix(reply: String) = NEEDS_FIX.trimEnd(':') in reply.take(60).uppercase()
 
     /**
-     * ChatGPT plans, Gemini writes, Claude reviews. Claude's findings go back to Gemini
-     * until Claude approves or [MAX_ROUNDS] is reached.
+     * The user says in the chat which AI does what, and that order stays for the chat. Without
+     * any such words one AI answers. A check that finds mistakes sends the work back to its maker.
      */
-    private suspend fun runTeam(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): String? {
-        val log = mutableListOf<String>()
-        setSteps(teamSteps(0, "ChatGPT is planning", emptyList()))
-        attachFiles(EngineConfigStore.IDX_CHATGPT, files, github?.project)
-        val plan = sendAndWaitForReply(
-            EngineConfigStore.IDX_CHATGPT,
-            """
-            You are a Master Software Architect & Prompt Engineer.
-            RULES:
-            - Do NOT ask any clarifying questions or give multiple choices.
-            - Make all smart technical and design decisions yourself.
-            - Write a comprehensive, detailed Master Plan AND a complete, crystal-clear prompt for Gemini so Gemini can deliver the entire result completely, cleanly, and with zero missing parts.
-            - For software, specify exact file paths, UI/UX requirements, edge cases, and verification checks.
-
-            User Request:
-            """.trimIndent() + "\n" + userPrompt +
-                if (github?.project == null) "" else "\n\nThe current project is attached as ${ProjectFiles.REPO_FILE}. Plan the change for that project."
-        ) ?: return null
-        val planNote = "${"%,d".format(plan.length)} characters"
-        log += "ChatGPT wrote the plan ($planNote)."
-
-        attachFiles(EngineConfigStore.IDX_GEMINI, files, github?.project)
-        var draft = ""
-        var zip: ZipPackager.PackagedZip? = null
-        var explanation = ""
-        var feedback = ""
-        var approved = false
-        var reviewed = false
-
-        for (round in 1..MAX_ROUNDS) {
-            setSteps(teamSteps(1, if (round == 1) "Gemini is writing" else "Gemini is fixing, round $round", listOf(planNote)))
-            val request = if (round == 1) {
-                """
-                You are the Lead Senior Developer and writer. Do NOT ask any questions.
-                Follow the Master Plan below and deliver the complete, finished result for the User Request.
-                REQUIREMENTS:
-                1. Write EVERY complete code file inside fenced code blocks, starting each code block's first line with: // FILE: path/filename.ext
-                2. Never leave placeholders or incomplete TODOs.
-                3. At the end, write a clear, well-structured explanation of what you made and how to use it.
-                4. Write the explanation in the same language as the User Request.
-                """.trimIndent() + "\n\nOriginal User Request:\n$userPrompt\n\nMaster Plan:\n$plan${github?.note.orEmpty()}\n[Build-Round-1]"
-            } else {
-                """
-                The Senior Auditor reviewed your work and found issues that MUST be fixed.
-                Fix EVERY issue listed below and rewrite ALL files completely with // FILE: path/filename.ext at the top of each code block, followed by an updated explanation.
-                """.trimIndent() + "\n\nAudit Feedback:\n$feedback" +
-                    (if (github == null) "" else "\n\nSEARCH and REPLACE changes are still fine for files that exist in the repository. Send every change again, not only the new ones.") +
-                    "\n[Fix-Round-$round]"
-            }
-            val written = sendAndWaitForReply(EngineConfigStore.IDX_GEMINI, request)
-            if (written == null) {
-                if (round == 1) return null
-                log += "Gemini did not answer the fix request, so this is the round ${round - 1} version."
-                break
-            }
-            draft = written
-            zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, draft, currentSession.title) }
-            val fileNote = zip?.let { "${it.fileCount} files" } ?: "${"%,d".format(draft.length)} characters"
-            log += "Round $round: Gemini wrote $fileNote."
-
-            setSteps(teamSteps(2, "Claude is reviewing", listOf(planNote, fileNote)))
-            zip?.let { injectLocalFileIntoWebView(EngineConfigStore.IDX_CLAUDE, it.file, "application/zip") }
-            delay(700)
-            val review = sendAndWaitForReply(
-                EngineConfigStore.IDX_CLAUDE,
-                """
-                You are the Final Quality Auditor. Review the attached ZIP file (if present) and the full output below against the User Request.
-                Check thoroughly for syntax errors, missing files, broken logic, UI flaws, or unmet requirements.
-
-                STRICT RESPONSE FORMAT:
-                - If everything is complete and matches the user request: start your response with APPROVED: followed by a clean, helpful final explanation for the user, in the same language as the User Request.
-                - If there is ANY bug or missing part: start your response with NEEDS_FIX: followed by an exact numbered list of fixes.
-                """.trimIndent() + "\n\nUser Request:\n$userPrompt\n\nOutput (Round $round):\n$draft" +
-                    (if (github == null) "" else "\n\nSEARCH and REPLACE blocks are changes to files that already exist in the repository. They are allowed and complete.") +
-                    "\n[Audit-Round-$round]"
-            )
-            if (review == null) {
-                log += "Claude did not review round $round."
-                reviewed = false
-                break
-            }
-            reviewed = true
-            val verdict = review.trimStart('*', '#', ' ', '\n')
-            val opening = verdict.take(80).uppercase()
-            if ("APPROVED" in opening && "NOT APPROVED" !in opening && "NEEDS_FIX" !in opening) {
-                approved = true
-                explanation = verdict.replaceFirst(Regex("(?i)^APPROVED[*\\s]*:?[*\\s]*"), "").trim()
-                log += "Claude approved round $round."
-                break
-            }
-            feedback = review
-            log += "Claude asked for changes in round $round:\n${verdict.take(600)}"
+    private suspend fun runTeam(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): List<String>? {
+        val said = TeamOrder.read(userPrompt)
+        if ((said.steps.size > 1 || said.only || said.justRule) && TeamOrder.decode(currentSession.team) != said.steps) {
+            currentSession.team = TeamOrder.encode(said.steps)
+            val order = said.steps.joinToString(", then ") { engines[it.engine].name }
+            addStatus("This chat now works in this order: $order. Say it differently at any time to change it.")
         }
+        if (said.justRule) return emptyList()
+        val plan = said.steps.ifEmpty { TeamOrder.decode(currentSession.team) }.ifEmpty { listOf(TeamOrder.Step(EngineConfigStore.IDX_GEMINI)) }
 
-        // Claude's text replaces Gemini's only when the work itself is safe in the ZIP.
-        val text = if (zip != null && approved && explanation.isNotBlank()) explanation else draft
-        val summary = when {
-            approved -> "Planned, built and reviewed"
-            reviewed -> "Planned and built, Claude still has notes"
-            else -> "Planned and built, not reviewed"
+        val answers = mutableListOf<String>()
+        var maker = -1
+        for ((at, step) in plan.withIndex()) {
+            val name = engines[step.engine].name
+            showOrder(plan, at)
+            val news = projectNews(step.engine)
+            attachFiles(step.engine, news.files + files, github?.project)
+            val request = partRequest(plan, at, userPrompt + news.note, maker, github)
+            var reply = sendAndWaitForReply(step.engine, request)
+            if (reply == null) {
+                // A check that did not happen does not make the work before it worthless.
+                if (step.checks) continue
+                return answers.ifEmpty { null }
+            }
+            projectSeenBy(step.engine)
+            if (step.engine == EngineConfigStore.IDX_GEMINI) reply = withGeminiButtons(request, reply)
+            answers += reply
+            addPart(step.engine, reply.replace(NEEDS_FIX_AT_START, ""), step.part)
+            if (!step.checks || maker < 0) {
+                maker = step.engine
+                continue
+            }
+            var verdict: String = reply
+            var round = 2
+            while (needsFix(verdict) && round <= MAX_ROUNDS) {
+                val makerName = engines[maker].name
+                showOrder(plan, at, "$makerName is fixing, round $round")
+                attachFiles(maker, emptyList())
+                val fixed = sendAndWaitForReply(
+                    maker,
+                    "$name checked your work and found this:\n\n${MarkdownText.readable(verdict)}\n\nFix every point and send the finished work again. " +
+                        "Send every changed file in full, in the same form as before. Answer in the language of the user.\n[Fix-Round-$round]"
+                ) ?: break
+                answers += fixed
+                addPart(maker, fixed, "Round $round, after the check by $name")
+                showOrder(plan, at, "$name is checking again")
+                verdict = sendAndWaitForReply(
+                    step.engine,
+                    "$makerName fixed its work. Look at it again. If something still has to be fixed, start your answer with $NEEDS_FIX and list it. " +
+                        "If all is well, leave that word out and tell the user your result, in the language of the user.\n\n${MarkdownText.readable(fixed)}\n[Check-Round-$round]"
+                ) ?: break
+                answers += verdict
+                addPart(step.engine, verdict.replace(NEEDS_FIX_AT_START, ""), "Round $round")
+                round++
+            }
         }
-        addAnswer(text, zip, summary, log.joinToString("\n\n"))
-        return draft
+        return answers
     }
 
-    private suspend fun runSingle(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): String? {
+    private suspend fun runSingle(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): List<String>? {
         val engine = currentSession.mode
         setSteps(listOf(ProgressStep("${engines[engine].name} is answering", "", StepState.BUSY)))
-        attachFiles(engine, files, github?.project)
-        val request = userPrompt + github?.note.orEmpty()
+        val news = projectNews(engine)
+        attachFiles(engine, news.files + files, github?.project)
+        val request = userPrompt + news.note + github?.note.orEmpty()
         var reply = sendAndWaitForReply(engine, request) ?: return null
+        projectSeenBy(engine)
         if (engine == EngineConfigStore.IDX_GEMINI) reply = withGeminiButtons(request, reply)
-        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
-        addAnswer(reply, zip, engines[engine].name, "")
-        return reply
+        addPart(engine, reply, "")
+        return listOf(reply)
     }
 
-    private suspend fun addAnswer(text: String, zip: ZipPackager.PackagedZip?, summary: String, details: String) {
+    private suspend fun addAnswer(text: String, zip: ZipPackager.PackagedZip?, summary: String, details: String, engine: Int = -1) {
         val saved = zip != null && settings.autoSaveZip &&
             withContext(Dispatchers.IO) { ZipPackager.saveToDownloads(this@MainActivity, zip.file) }
         addMessage(
@@ -883,7 +936,8 @@ class MainActivity : AppCompatActivity() {
                 zipFileCount = zip?.fileCount ?: 0,
                 zipSaved = saved,
                 summary = summary,
-                details = details
+                details = details,
+                engine = engine
             )
         )
         geminiListLoadedAt = 0
@@ -943,7 +997,7 @@ class MainActivity : AppCompatActivity() {
                     val asked = messages.lastOrNull { it.isUser }?.text.orEmpty().filterNot { it.isWhitespace() }
                     val same = asked.take(60) == prompt.filterNot { it.isWhitespace() }.take(60)
                     val saved = messages.lastOrNull()?.takeIf { same && !it.isUser }?.text ?: return answer
-                    return if (MarkdownText.hasTags(saved)) saved else answer
+                    return if (MarkdownText.hasTags(saved)) MarkdownText.withPictures(saved, answer) else answer
                 }
                 "RUNNING" -> delay(400)
                 else -> return answer
@@ -962,7 +1016,7 @@ class MainActivity : AppCompatActivity() {
         val rateLimited: Boolean = false
     )
 
-    private data class ResponseSnapshot(val count: Int, val text: String, val streaming: Boolean)
+    private data class ResponseSnapshot(val count: Int, val text: String, val streaming: Boolean, val next: List<String> = emptyList())
 
     private suspend fun evalJs(wv: WebView, script: String): String =
         withTimeoutOrNull(10_000) {
@@ -996,7 +1050,11 @@ class MainActivity : AppCompatActivity() {
     private suspend fun readSnapshot(wv: WebView, engine: Int, anchor: String): ResponseSnapshot {
         val o = evalJson(wv, JsOrchestratorEngine.buildReadLatestResponseJs(engine, anchor))
             ?: return ResponseSnapshot(0, "", false)
-        return ResponseSnapshot(o.optInt("count"), o.optString("text"), o.optBoolean("streaming"))
+        val next = o.optJSONArray("next")
+        return ResponseSnapshot(
+            o.optInt("count"), o.optString("text"), o.optBoolean("streaming"),
+            (0 until (next?.length() ?: 0)).map { next!!.optString(it) }
+        )
     }
 
     /** Says what is wrong in the chat and offers a button that opens the page in question. */
@@ -1017,6 +1075,67 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun sendAndWaitForReply(engine: Int, prompt: String): String? {
+        val text = waitForReply(engine, prompt) ?: return null
+        val wv = webViews[engine] ?: return text
+        // Pictures and suggested messages come in a moment after the last word.
+        delay(1200)
+        val anchor = anchorOf(prompt)
+        val end = readSnapshot(wv, engine, anchor)
+        val whole = if (end.text.length >= text.length) end.text else text
+        val next = end.next.filter { it !in whole }
+        val buttons = if (next.isEmpty()) "" else next.joinToString("", "\n\n<Elicitations>", "</Elicitations>") {
+            "<Elicitation label=\"${it.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")}\"/>"
+        }
+        return keepPictures(wv, whole) + buttons
+    }
+
+    /** Saves the pictures of an answer on the phone and puts their names into the text. */
+    private suspend fun keepPictures(wv: WebView, text: String): String {
+        val ids = PAGE_PICTURE.findAll(text).map { it.groupValues[2] }.distinct().toList()
+        if (ids.isEmpty()) return text
+        setStepNote(if (ids.size == 1) "Loading a picture" else "Loading ${ids.size} pictures")
+        val saved = mutableMapOf<String, String>()
+        withTimeoutOrNull(90_000) { ids.take(MAX_PICTURES).forEach { id -> pictureFrom(wv, id)?.let { saved[id] = it } } }
+        return PAGE_PICTURE.replace(text) { m ->
+            saved[m.groupValues[2]]?.let { "![${m.groupValues[1]}](pic:$it${m.groupValues[3]})" }.orEmpty()
+        }.trim()
+    }
+
+    private suspend fun pictureFrom(wv: WebView, id: String): String? {
+        var state = JSONObject()
+        withTimeoutOrNull(20_000) {
+            while (true) {
+                state = evalJson(wv, JsOrchestratorEngine.buildGrabPictureJs(id)) ?: state
+                if (state.optString("state") != "RUNNING") break
+                delay(250)
+            }
+        }
+        if (state.optString("state") == "OK") {
+            val data = StringBuilder()
+            val size = state.optInt("size")
+            while (data.length < size) {
+                val part = JSONTokener(evalJs(wv, JsOrchestratorEngine.buildReadPictureJs(id, data.length, data.length + 512 * 1024))).nextValue() as? String
+                if (part.isNullOrEmpty()) break
+                data.append(part)
+            }
+            withContext(Dispatchers.IO) {
+                try {
+                    Pictures.save(this@MainActivity, Base64.decode(data.toString(), Base64.DEFAULT))
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }?.let { return it }
+        }
+        val link = state.optString("src").ifEmpty { return null }
+        val page = wv.url.orEmpty()
+        return withContext(Dispatchers.IO) { Pictures.download(link, USER_AGENT, page)?.let { Pictures.save(this@MainActivity, it) } }
+    }
+
+    /** The end of a message, to find it again on the page. */
+    private fun anchorOf(prompt: String) =
+        prompt.trim().lines().lastOrNull { it.isNotBlank() }?.trim()?.takeLast(35).orEmpty()
+
+    private suspend fun waitForReply(engine: Int, prompt: String): String? {
         val name = engines[engine].name
         var diagnosis = diagnoseEngine(engine)
         // The page may still be loading after a new chat.
@@ -1034,7 +1153,7 @@ class MainActivity : AppCompatActivity() {
         }
         val wv = webViews[engine] ?: return null
 
-        val anchor = prompt.trim().lines().lastOrNull { it.isNotBlank() }?.trim()?.takeLast(35).orEmpty()
+        val anchor = anchorOf(prompt)
         val before = readSnapshot(wv, engine, "")
         if (evalJs(wv, JsOrchestratorEngine.buildSendPromptJs(prompt)).contains("NO_INPUT")) {
             reportProblem(engine, "did not accept the message.")
@@ -1141,7 +1260,9 @@ class MainActivity : AppCompatActivity() {
             onShare = ::shareText,
             onRedo = ::redoLast,
             onChoice = { if (!busy()) sendToAi(it, emptyList()) },
-            onSkip = { forceNextStep = true }
+            onSkip = { forceNextStep = true },
+            onPicture = ::showPicture,
+            onOpenSite = ::showEngineLayer
         )
         // The list would keep the last tapped text in view and jump back to it while a task runs.
         binding.rvChat.layoutManager = object : LinearLayoutManager(this) {
@@ -1153,6 +1274,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun initChatSessions() {
         sessions = ChatSessionStore.loadAll(this)
+        val texts = sessions.flatMap { s -> s.messages.map { it.text } }
+        mainScope.launch(Dispatchers.IO) { Pictures.prune(applicationContext, texts.asSequence()) }
         val open = sessions.firstOrNull { it.mode == settings.mode }
         currentSession = open ?: freshSession().also { sessions.add(0, it) }
     }
@@ -1189,6 +1312,7 @@ class MainActivity : AppCompatActivity() {
         binding.emptyState.isVisible = chatMessages.isEmpty()
         binding.rvChat.scrollToPosition(maxOf(0, chatMessages.size - 1))
         renderGreeting()
+        renderChatProject()
         renderHistory()
     }
 
@@ -1214,18 +1338,153 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startNewChat() {
+    private fun startNewChat(project: Project? = null) {
         binding.drawerLayout.closeDrawers()
-        if (currentSession.messages.isEmpty() && currentSession.mode == settings.mode) return
-        val fresh = freshSession()
+        val projectId = project?.id.orEmpty()
+        if (currentSession.messages.isEmpty() && currentSession.mode == settings.mode) {
+            currentSession.projectId = projectId
+            renderChatProject()
+            return
+        }
+        val fresh = freshSession().also { it.projectId = projectId }
         sessions.add(0, fresh)
         openSession(fresh)
     }
 
-    private fun renameSession(session: ChatSession) = askForText("Rename chat", session.title, "Title") {
-        if (it.isNotEmpty()) session.title = it
+    /** Opens a chat of any mode, and the mode with it. */
+    private fun openChat(session: ChatSession) {
+        if (session !== currentSession) {
+            if (busy()) return
+            settings.mode = session.mode
+            if (session.mode != MODE_TEAM) settings.lastSingle = session.mode
+            openSession(session)
+            renderMode()
+        }
+        showChatLayer()
+        binding.drawerLayout.closeDrawers()
+    }
+
+    private fun chatMenu(session: ChatSession) {
+        val project = projectScreens.find(session.projectId)
+        val items = listOfNotNull(
+            "Rename" to { renameSession(session) },
+            (if (session.pinned) "Unpin" else "Pin") to { session.pinned = !session.pinned; chatsChanged() },
+            (if (project == null) "Add to project" else "Move to another project") to { moveChat(session) },
+            project?.let { "Remove from ${it.name}" to { putInProject(session, null) } },
+            "Delete" to { deleteSession(session) }
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(session.title)
+            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
+            .show()
+    }
+
+    private fun chatsChanged() {
         saveSessions()
         renderHistory()
+        renderChatProject()
+        if (binding.projectsLayer.root.isVisible) projectScreens.render()
+    }
+
+    private fun moveChat(session: ChatSession) {
+        val choices = projectScreens.projects.filter { !it.archived && it.id != session.projectId }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Move to project")
+            .setItems((choices.map { it.name } + "New project").toTypedArray()) { _, which ->
+                val chosen = choices.getOrNull(which)
+                if (chosen != null) putInProject(session, chosen) else projectScreens.create { putInProject(session, it) }
+            }
+            .show()
+    }
+
+    private fun putInProject(session: ChatSession, project: Project?) {
+        session.projectId = project?.id.orEmpty()
+        project?.let(projectScreens::touch)
+        chatsChanged()
+        toast(if (project == null) "Removed from the project" else "Moved to ${project.name}")
+    }
+
+    private fun renderChatProject() {
+        val project = projectScreens.find(currentSession.projectId)
+        binding.tvChatProject.isVisible = project != null
+        binding.tvChatProject.text = project?.name
+    }
+
+    // ---------------------------------------------------------------- projects
+
+    private val projectHost = object : ProjectScreens.Host {
+        override fun chatsOf(project: Project) =
+            sessions.filter { it.projectId == project.id && it.messages.isNotEmpty() }.sortedByDescending { it.updatedAt }
+
+        override fun newChat(project: Project) {
+            if (busy()) return
+            startNewChat(project)
+            showChatLayer()
+        }
+
+        override fun openChat(session: ChatSession) = this@MainActivity.openChat(session)
+        override fun chatMenu(session: ChatSession) = this@MainActivity.chatMenu(session)
+        override fun closeProjects() = showChatLayer()
+
+        override fun projectsChanged() {
+            renderHistory()
+            renderChatProject()
+        }
+
+        override fun projectDeleted(project: Project) {
+            sessions.filter { it.projectId == project.id }.forEach { it.projectId = "" }
+            saveSessions()
+        }
+
+        override fun pickFiles() {
+            try {
+                projectFilePicker.launch(filePickerIntent())
+            } catch (_: ActivityNotFoundException) {
+                toast("No file picker found on this phone")
+            }
+        }
+    }
+
+    private fun addToProject(project: Project, uris: List<Uri>) {
+        mainScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                uris.map { uri ->
+                    val meta = resolveFileMeta(uri)
+                    meta.name to ProjectStore.add(applicationContext, project, uri, meta.name, meta.mimeType)
+                }
+            }
+            projectScreens.filesAdded(project, added.mapNotNull { it.second })
+            val missed = added.filter { it.second == null }.joinToString(", ") { it.first }
+            if (missed.isNotEmpty()) toast("Not added: $missed. A file can have up to 20 MB.")
+        }
+    }
+
+    /** What an AI has to get with the next message, because it does not know the project yet. */
+    private class ProjectNews(val note: String = "", val files: List<StagedAttachment> = emptyList())
+
+    private fun seenProjects() = try {
+        JSONObject(currentSession.projectSeen.ifEmpty { "{}" })
+    } catch (_: org.json.JSONException) {
+        JSONObject()
+    }
+
+    private suspend fun projectNews(engine: Int): ProjectNews {
+        val project = projectScreens.find(currentSession.projectId) ?: return ProjectNews()
+        if (!project.hasKnowledge || seenProjects().optString("$engine") == project.version()) return ProjectNews()
+        val knowledge = withContext(Dispatchers.IO) { ProjectStore.knowledge(this@MainActivity, project) }
+        if (knowledge.skipped.isNotEmpty()) addStatus("Too many files for one message. Left out: ${knowledge.skipped.joinToString(", ")}.")
+        return ProjectNews(project.note(), knowledge.files.map { (file, name, mime) -> StagedAttachment(Uri.fromFile(file), name, mime) })
+    }
+
+    private fun projectSeenBy(engine: Int) {
+        val project = projectScreens.find(currentSession.projectId) ?: return
+        currentSession.projectSeen = seenProjects().put("$engine", project.version()).toString()
+        projectScreens.touch(project)
+    }
+
+    private fun renameSession(session: ChatSession) = askForText("Rename chat", session.title, "Title") {
+        if (it.isNotEmpty()) session.title = it
+        chatsChanged()
     }
 
     private fun deleteSession(session: ChatSession) {
@@ -1239,8 +1498,7 @@ class MainActivity : AppCompatActivity() {
                     startNewChat()
                 }
                 sessions.remove(session)
-                saveSessions()
-                renderHistory()
+                chatsChanged()
             }
             .show()
     }
@@ -1282,6 +1540,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showPicture(id: String, name: String) {
+        val file = Pictures.file(this, id) ?: return
+        val dialog = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar)
+        val v = DialogPictureBinding.inflate(layoutInflater)
+        Pictures.show(v.ivPicture, id, 2000)
+        v.ivPicture.contentDescription = name.ifEmpty { "Picture" }
+        v.btnClosePicture.setOnClickListener { dialog.dismiss() }
+        v.ivPicture.setOnClickListener { dialog.dismiss() }
+        v.btnSharePicture.setOnClickListener {
+            mainScope.launch {
+                val copy = withContext(Dispatchers.IO) {
+                    try {
+                        val type = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            .also { android.graphics.BitmapFactory.decodeFile(file.path, it) }.outMimeType ?: "image/png"
+                        File(cacheDir, "LimeAI-picture.${type.substringAfter('/').replace("jpeg", "jpg")}").also { file.copyTo(it, overwrite = true) } to type
+                    } catch (_: java.io.IOException) {
+                        null
+                    }
+                } ?: return@launch
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", copy.first)
+                val send = Intent(Intent.ACTION_SEND).setType(copy.second).putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                send.clipData = ClipData.newRawUri("", uri)
+                startActivity(Intent.createChooser(send, "Save or share"))
+            }
+        }
+        dialog.setContentView(v.root)
+        dialog.show()
+    }
+
     private fun shareText(text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
         try {
@@ -1297,23 +1585,30 @@ class MainActivity : AppCompatActivity() {
         binding.drawerNewChat.setOnClickListener { if (!busy()) startNewChat() }
         binding.drawerAccounts.setOnClickListener { showEngineLayer(activeEngine) }
         binding.btnDrawerSettings.setOnClickListener { showSettingsLayer() }
-        binding.drawerProfile.setOnClickListener { askForName() }
-        binding.btnRefreshGemini.setOnClickListener { if (!busy()) refreshGeminiChats(force = true) }
-        binding.btnSearch.setOnClickListener {
-            val show = !binding.etSearch.isVisible
-            binding.etSearch.isVisible = show
-            if (show) binding.etSearch.requestFocus() else binding.etSearch.text?.clear()
+        binding.btnDrawerNewChat.setOnClickListener { if (!busy()) startNewChat() }
+        binding.drawerProjects.setOnClickListener { showProjects() }
+        binding.pinnedHeader.setOnClickListener {
+            pinnedClosed = !pinnedClosed
+            renderHistory()
         }
+        binding.btnRefreshGemini.setOnClickListener { if (!busy()) refreshGeminiChats(force = true) }
+        binding.drawerLayout.setScrimColor(color(R.color.scrim))
         binding.etSearch.doAfterTextChanged { renderHistory() }
         binding.drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
             override fun onDrawerOpened(drawerView: View) {
-                hideKeyboard()
+                if (searchOnOpen) {
+                    binding.etSearch.requestFocus()
+                    (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(binding.etSearch, InputMethodManager.SHOW_IMPLICIT)
+                } else hideKeyboard()
+                searchOnOpen = false
                 refreshGeminiChats(force = false)
             }
 
             override fun onDrawerClosed(drawerView: View) {
                 binding.etSearch.text?.clear()
-                binding.etSearch.isVisible = false
+                binding.etSearch.clearFocus()
+                allChatsShown = false
+                renderHistory()
                 hideKeyboard()
             }
         })
@@ -1331,6 +1626,7 @@ class MainActivity : AppCompatActivity() {
         binding.historyList.isVisible = !gemini
         binding.historyList.removeAllViews()
         binding.geminiList.removeAllViews()
+        renderPinned(query)
 
         if (gemini) {
             val chats = settings.recentGeminiChats.filter { it.title.contains(query, ignoreCase = true) }
@@ -1345,38 +1641,48 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvHistoryHeader.text = getString(R.string.chats_header, modeName(settings.mode))
         val shown = sessions
-            .filter { it.mode == settings.mode && it.messages.isNotEmpty() }
+            .filter { it.mode == settings.mode && it.messages.isNotEmpty() && !it.pinned }
             .filter { s -> query.isEmpty() || s.title.contains(query, true) || s.messages.any { it.text.contains(query, true) } }
             .sortedByDescending { it.updatedAt }
-        shown.forEach { s ->
-            val row = drawerRow(s.title, s === currentSession) {
-                if (s === currentSession) binding.drawerLayout.closeDrawers()
-                else if (!busy()) {
-                    openSession(s)
-                    binding.drawerLayout.closeDrawers()
-                }
-            }
-            row.setOnLongClickListener {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle(s.title)
-                    .setItems(arrayOf("Rename", "Delete")) { _, which -> if (which == 0) renameSession(s) else deleteSession(s) }
-                    .show()
-                true
-            }
-            binding.historyList.addView(row)
-        }
+        val part = if (allChatsShown || query.isNotEmpty() || shown.size <= CHATS_SHOWN + 2) shown else shown.take(CHATS_SHOWN)
+        part.forEach { binding.historyList.addView(chatRow(it)) }
+        if (part.size < shown.size) binding.historyList.addView(drawerRow("Show more", false) {
+            allChatsShown = true
+            renderHistory()
+        }.apply { setTextColor(color(R.color.muted)) })
         if (shown.isEmpty()) {
             binding.historyList.addView(drawerNote(if (query.isEmpty()) "Your chats will appear here" else "No chats found"))
         }
     }
 
+    private fun chatRow(s: ChatSession) = drawerRow(s.title, s === currentSession) { openChat(s) }.apply {
+        setOnLongClickListener { chatMenu(s); true }
+    }
+
+    /** Starred projects and pinned chats, of every mode. */
+    private fun renderPinned(query: String) {
+        val projects = projectScreens.projects.filter { it.starred && !it.archived && it.name.contains(query, true) }
+        val chats = sessions.filter { it.pinned && it.messages.isNotEmpty() && it.title.contains(query, true) }.sortedByDescending { it.updatedAt }
+        binding.pinnedHeader.isVisible = projects.isNotEmpty() || chats.isNotEmpty()
+        binding.pinnedList.isVisible = binding.pinnedHeader.isVisible && !pinnedClosed
+        binding.ivPinned.rotation = if (pinnedClosed) -90f else 0f
+        binding.pinnedList.removeAllViews()
+        projects.forEach { p ->
+            binding.pinnedList.addView(drawerRow(p.name, false) { showProjects(p) }.apply {
+                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_project, 0, 0, 0)
+                compoundDrawablePadding = dp(18)
+            })
+        }
+        chats.forEach { binding.pinnedList.addView(chatRow(it)) }
+    }
+
     private fun drawerRow(title: String, selected: Boolean, onClick: () -> Unit) = TextView(this).apply {
         text = title
-        textSize = 15.5f
+        textSize = 16f
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
         gravity = Gravity.CENTER_VERTICAL
-        minHeight = dp(44)
+        minHeight = dp(50)
         setPadding(dp(12), 0, dp(12), 0)
         setTextColor(color(R.color.ink))
         typeface = ResourcesCompat.getFont(context, if (selected) R.font.geist_medium else R.font.geist)
@@ -1963,12 +2269,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** In team mode Claude looks for the cause first. The AI that wrote the code then fixes it. */
+    /** The AI that wrote the code fixes it. When the user let another AI check the work, that one looks for the cause first. */
     private suspend fun askForFix(
         github: GitHubPublisher, target: GitHubPublisher.Target, report: String, paths: Set<String>, attempt: Int
     ): List<ProjectFiles.Change>? {
         val team = currentSession.mode == MODE_TEAM
-        val writer = if (team) EngineConfigStore.IDX_GEMINI else currentSession.mode
+        val writer = if (!team) currentSession.mode
+        else currentSession.messages.lastOrNull { it.zipFile != null && it.engine >= 0 }?.engine ?: EngineConfigStore.IDX_GEMINI
+        val checker = if (team) TeamOrder.decode(currentSession.team).firstOrNull { it.checks && it.engine != writer }?.engine else null
         val name = engines[writer].name
         setSteps(listOf(ProgressStep("Reading the failed files", "", StepState.BUSY)), canSkip = false)
         val inReport = FILE_NAME_IN_REPORT.findAll(report).map { it.value }.toSet()
@@ -1981,21 +2289,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         var advice = ""
-        if (team) {
-            setSteps(listOf(ProgressStep("Claude is looking for the cause", "", StepState.BUSY), ProgressStep("$name will fix it", "", StepState.WAITING)))
+        if (checker != null) {
+            setSteps(listOf(ProgressStep("${engines[checker].name} is looking for the cause", "", StepState.BUSY), ProgressStep("$name will fix it", "", StepState.WAITING)))
             val code = current.entries.joinToString("\n\n") { "${it.key}:\n````\n${it.value.trimEnd()}\n````" }
             advice = sendAndWaitForReply(
-                EngineConfigStore.IDX_CLAUDE,
+                checker,
                 "The build of ${target.repo} on GitHub failed. Find the exact cause and list the exact changes that fix it, file by file. " +
                     "Also list any other mistake in this code that would fail the next build. Do not rewrite whole files.\n\n$report\n\n$code\n[GitHub-Review-$attempt]"
             ).orEmpty()
         }
         val step = ProgressStep("$name is fixing it, try $attempt of $MAX_FIXES", "", StepState.BUSY)
-        setSteps(if (team) listOf(ProgressStep("Claude looked for the cause", "", StepState.DONE), step) else listOf(step))
+        setSteps(if (checker != null) listOf(ProgressStep("${engines[checker].name} looked for the cause", "", StepState.DONE), step) else listOf(step))
         attachFiles(writer, emptyList())
         val reply = sendAndWaitForReply(writer, ProjectFiles.fixRequest(target.repo, report, advice, current, attempt)) ?: return null
         val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
-        addAnswer(reply, zip, "$name, fix $attempt", advice)
+        addAnswer(reply, zip, "$name, fix $attempt", advice, writer)
         return ProjectFiles.changesIn(reply).ifEmpty { null }
     }
 
@@ -2167,6 +2475,16 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val ENGINE_COUNT = 4
+        const val NEEDS_FIX = "NEEDS_FIX:"
+        val NEEDS_FIX_AT_START = Regex("^[*#\\s]*NEEDS_FIX[*\\s]*:?[*\\s]*", RegexOption.IGNORE_CASE)
+
+        /** Longer talk between the AIs goes along as a file. */
+        const val MAX_INLINE = 40_000
+        const val MAX_PICTURES = 20
+
+        /** A picture as the page script writes it, with the size at the end. */
+        val PAGE_PICTURE = Regex("!\\[([^\\]\\n]*)]\\(lime:(\\d+)( \"\\d+x\\d+\")?\\)")
+        const val CHATS_SHOWN = 15
         const val MAX_ROUNDS = 3
         const val GEMINI_CHATS = 5
         const val MAX_FIXES = 5

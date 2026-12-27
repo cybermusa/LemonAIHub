@@ -23,7 +23,14 @@ data class ChatSession(
     var pushRepo: String = "",
     var pushBranch: String = "",
     /** The newest commit that the AIs of this chat know about. */
-    var pushSha: String = ""
+    var pushSha: String = "",
+    /** Who does what in this chat, as the user said it. See [TeamOrder]. */
+    var team: String = "",
+    /** The project this chat belongs to, or blank. */
+    var projectId: String = "",
+    /** Which AIs already know the project, and which version of it. */
+    var projectSeen: String = "",
+    var pinned: Boolean = false
 )
 
 /** All AIs work together. */
@@ -67,7 +74,8 @@ object ChatSessionStore {
                             zipFileCount = m.optInt("zipFileCount", 0),
                             zipSaved = m.optBoolean("zipSaved", false),
                             summary = m.optString("summary", ""),
-                            details = m.optString("details", "")
+                            details = m.optString("details", ""),
+                            engine = m.optInt("engine", -1)
                         )
                     )
                 }
@@ -88,7 +96,11 @@ object ChatSessionStore {
                         engineUrls = urls,
                         pushRepo = obj.optString("pushRepo"),
                         pushBranch = obj.optString("pushBranch"),
-                        pushSha = obj.optString("pushSha")
+                        pushSha = obj.optString("pushSha"),
+                        team = obj.optString("team"),
+                        projectId = obj.optString("projectId"),
+                        projectSeen = obj.optString("projectSeen"),
+                        pinned = obj.optBoolean("pinned")
                     )
                 )
             }
@@ -102,7 +114,9 @@ object ChatSessionStore {
     fun saveAll(context: Context, sessions: List<ChatSession>) {
         try {
             val arr = JSONArray()
-            sessions.sortedByDescending { it.updatedAt }.take(40).forEach { s ->
+            // Chats that the user put somewhere stay, however old they are.
+            val (kept, loose) = sessions.sortedByDescending { it.updatedAt }.partition { it.pinned || it.projectId.isNotEmpty() }
+            (kept + loose.take(40)).forEach { s ->
                 val obj = JSONObject()
                 obj.put("id", s.id)
                 obj.put("title", s.title)
@@ -111,6 +125,10 @@ object ChatSessionStore {
                 obj.put("pushRepo", s.pushRepo)
                 obj.put("pushBranch", s.pushBranch)
                 obj.put("pushSha", s.pushSha)
+                obj.put("team", s.team)
+                obj.put("projectId", s.projectId)
+                obj.put("projectSeen", s.projectSeen)
+                obj.put("pinned", s.pinned)
 
                 val msgArr = JSONArray()
                 s.messages.forEach { m ->
@@ -124,6 +142,7 @@ object ChatSessionStore {
                     mo.put("zipSaved", m.zipSaved)
                     mo.put("summary", m.summary)
                     mo.put("details", m.details)
+                    mo.put("engine", m.engine)
                     msgArr.put(mo)
                 }
                 obj.put("messages", msgArr)

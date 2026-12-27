@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingHorizontal="24dp"
+    android:paddingTop="16dp">
+    <EditText
+        android:id="@+id/etProjectName"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Project name"
+        android:background="@drawable/bg_outline"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="13dp"
+        android:textColor="@color/ink"
+        android:textColorHint="@color/muted"
+        android:textSize="16sp"
+        android:importantForAutofill="no"
+        android:inputType="textCapSentences"
+        android:maxLines="1"/>
+    <EditText
+        android:id="@+id/etProjectAbout"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="What is it for? (optional)"
+        android:background="@drawable/bg_outline"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="13dp"
+        android:textColor="@color/ink"
+        android:textColorHint="@color/muted"
+        android:textSize="16sp"
+        android:importantForAutofill="no"
+        android:layout_marginTop="10dp"
+        android:gravity="top"
+        android:inputType="textMultiLine|textCapSentences"
+        android:maxLines="12"
+        android:minLines="3"/>
+</LinearLayout>

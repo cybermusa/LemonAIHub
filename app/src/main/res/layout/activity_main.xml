@@ -4,12 +4,13 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/drawerLayout"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/base">
     <FrameLayout
         android:id="@+id/rootContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/bg">
+        android:background="@color/base">
         <LinearLayout
             android:id="@+id/engineLayer"
             android:layout_width="match_parent"
@@ -123,48 +124,106 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:orientation="vertical"
-            android:background="@color/bg"
+            android:background="@color/base"
             android:clickable="true"
             android:focusable="true">
-            <FrameLayout
+            <LinearLayout
                 android:id="@+id/chatTopBar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp">
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="10dp">
                 <ImageButton
                     android:id="@+id/btnDrawer"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
                     android:src="@drawable/ic_menu"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_round"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Open menu"
                     android:scaleType="center"/>
-                <TextView
-                    android:id="@+id/btnMode"
-                    android:layout_width="wrap_content"
+                <FrameLayout
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="Team"
-                    android:textSize="16sp"
-                    android:textColor="@color/ink"
-                    app:fontFamily="@font/geist_medium"
-                    android:layout_gravity="center"
-                    android:gravity="center"
-                    android:minHeight="46dp"
-                    android:paddingHorizontal="16dp"
-                    android:drawableEnd="@drawable/ic_down"
-                    android:drawablePadding="4dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"/>
+                    android:layout_weight="1">
+                    <TextView
+                        android:id="@+id/btnMode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Team"
+                        android:textSize="17sp"
+                        android:textColor="@color/ink"
+                        app:fontFamily="@font/geist_medium"
+                        android:drawableEnd="@drawable/ic_down"
+                        android:drawablePadding="4dp"
+                        android:gravity="center_vertical"
+                        android:maxLines="1"
+                        android:minHeight="48dp"
+                        android:paddingHorizontal="14dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"/>
+                </FrameLayout>
+                <ImageButton
+                    android:id="@+id/btnTopSearch"
+                    android:layout_width="47dp"
+                    android:layout_height="48dp"
+                    android:src="@drawable/ic_search"
+                    android:background="@drawable/bg_group_start"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Search chats"
+                    android:scaleType="center"/>
+                <ImageButton
+                    android:id="@+id/btnTopProjects"
+                    android:layout_width="47dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="3dp"
+                    android:src="@drawable/ic_project"
+                    android:background="@drawable/bg_group_middle"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Projects"
+                    android:scaleType="center"/>
                 <ImageButton
                     android:id="@+id/btnNewChat"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
+                    android:layout_width="47dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="3dp"
                     android:src="@drawable/ic_edit"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_group_end"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="New chat"
-                    android:scaleType="center"
-                    android:layout_gravity="end"/>
-            </FrameLayout>
+                    android:scaleType="center"/>
+            </LinearLayout>
+            <LinearLayout
+                android:id="@+id/chatPanel"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:background="@drawable/bg_panel"
+                android:clipToOutline="true"
+                android:layout_marginHorizontal="-1dp"
+                android:layout_marginBottom="-1dp">
+                <TextView
+                    android:id="@+id/tvChatProject"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="18dp"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginEnd="18dp"
+                    android:background="@drawable/bg_choice"
+                    android:foreground="?attr/selectableItemBackground"
+                    android:drawableStart="@drawable/ic_project"
+                    android:drawablePadding="8dp"
+                    android:ellipsize="end"
+                    android:gravity="center_vertical"
+                    android:maxLines="1"
+                    android:minHeight="38dp"
+                    android:paddingHorizontal="14dp"
+                    android:textColor="@color/ink"
+                    android:textSize="14sp"
+                    android:visibility="gone"/>
             <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
@@ -174,7 +233,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:paddingHorizontal="24dp"
-                    android:paddingTop="8dp"
+                    android:paddingTop="16dp"
                     android:paddingBottom="16dp"
                     android:clipToPadding="false"/>
                 <androidx.core.widget.NestedScrollView
@@ -407,6 +466,7 @@
                         android:layout_marginEnd="2dp"/>
                 </LinearLayout>
             </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
         <LinearLayout
             android:id="@+id/settingsLayer"
@@ -544,7 +604,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="ChatGPT, Gemini and Claude together"
+                                    android:text="You say in the chat which AI does what"
                                     android:textSize="13sp"
                                     android:textColor="@color/muted"/>
                             </LinearLayout>
@@ -1115,86 +1175,74 @@
                 </LinearLayout>
             </ScrollView>
         </LinearLayout>
+        <include
+            android:id="@+id/projectsLayer"
+            layout="@layout/layer_projects"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone"/>
     </FrameLayout>
     <LinearLayout
         android:id="@+id/drawer"
-        android:layout_width="318dp"
+        android:layout_width="300dp"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:background="@color/bg"
+        android:background="@drawable/bg_drawer"
         android:layout_gravity="start"
         android:clickable="true">
-        <LinearLayout
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="22dp"
-            android:paddingEnd="10dp"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp">
-            <ImageView
-                android:layout_width="25dp"
-                android:layout_height="25dp"
-                android:src="@drawable/ic_logo"
-                android:importantForAccessibility="no"/>
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:text="LimeAI"
-                android:textSize="19sp"
-                android:textColor="@color/ink"
-                app:fontFamily="@font/geist_medium"
-                android:layout_weight="1"
-                android:layout_marginStart="10dp"/>
-            <ImageButton
-                android:id="@+id/btnSearch"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:src="@drawable/ic_search"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Search chats"
-                android:scaleType="center"/>
-        </LinearLayout>
-        <EditText
-            android:id="@+id/etSearch"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="Search chats"
-            android:inputType="text"
-            android:imeOptions="actionDone"
-            android:textSize="15sp"
-            android:textColor="@color/ink"
-            android:textColorHint="@color/muted"
-            android:background="@drawable/bg_segment_track"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="11dp"
-            android:layout_marginHorizontal="14dp"
-            android:layout_marginBottom="6dp"
-            android:importantForAutofill="no"
-            android:visibility="gone"/>
-        <ScrollView
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_height="match_parent">
+            <ScrollView
+                android:id="@+id/drawerScroll"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingBottom="96dp"
+                android:scrollbars="none">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingHorizontal="10dp"
-                android:paddingBottom="12dp">
+                android:paddingHorizontal="12dp">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="LimeAI"
+                    android:textSize="27sp"
+                    android:textColor="@color/ink"
+                    app:fontFamily="@font/geist_medium"
+                    android:letterSpacing="-0.03"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginTop="22dp"
+                    android:layout_marginBottom="22dp"/>
                 <TextView
                     android:id="@+id/drawerNewChat"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="New chat"
-                    android:textSize="16sp"
+                    android:textSize="16.5sp"
                     android:textColor="@color/ink"
                     android:gravity="center_vertical"
-                    android:minHeight="46dp"
+                    android:minHeight="54dp"
                     android:paddingHorizontal="12dp"
                     android:drawableStart="@drawable/ic_edit_small"
-                    android:drawablePadding="14dp"
+                    android:drawablePadding="18dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"/>
+                <TextView
+                    android:id="@+id/drawerProjects"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Projects"
+                    android:textSize="16.5sp"
+                    android:textColor="@color/ink"
+                    android:gravity="center_vertical"
+                    android:minHeight="54dp"
+                    android:paddingHorizontal="12dp"
+                    android:drawableStart="@drawable/ic_project"
+                    android:drawablePadding="18dp"
                     android:background="?attr/selectableItemBackground"
                     android:clickable="true"
                     android:focusable="true"/>
@@ -1203,16 +1251,47 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="AI accounts"
-                    android:textSize="16sp"
+                    android:textSize="16.5sp"
                     android:textColor="@color/ink"
                     android:gravity="center_vertical"
-                    android:minHeight="46dp"
+                    android:minHeight="54dp"
                     android:paddingHorizontal="12dp"
                     android:drawableStart="@drawable/ic_user"
-                    android:drawablePadding="14dp"
+                    android:drawablePadding="18dp"
                     android:background="?attr/selectableItemBackground"
                     android:clickable="true"
                     android:focusable="true"/>
+                <LinearLayout
+                    android:id="@+id/pinnedHeader"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:gravity="center_vertical"
+                    android:minHeight="44dp"
+                    android:paddingHorizontal="12dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:visibility="gone">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Pinned"
+                        android:textSize="14sp"
+                        android:textColor="@color/muted"/>
+                    <ImageView
+                        android:id="@+id/ivPinned"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_down"
+                        android:importantForAccessibility="no"/>
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/pinnedList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"/>
                 <LinearLayout
                     android:id="@+id/geminiSection"
                     android:layout_width="match_parent"
@@ -1229,21 +1308,21 @@
                             android:layout_weight="1"
                             android:layout_height="wrap_content"
                             android:text="Recent in Gemini"
-                            android:textSize="13sp"
+                            android:textSize="14sp"
                             android:textColor="@color/muted"
                             android:paddingStart="12dp"
-                            android:paddingTop="18dp"
-                            android:paddingBottom="4dp"/>
+                            android:paddingTop="28dp"
+                            android:paddingBottom="8dp"/>
                         <TextView
                             android:id="@+id/btnRefreshGemini"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Refresh"
-                            android:textSize="13sp"
+                            android:textSize="14sp"
                             android:textColor="@color/ink"
                             android:paddingHorizontal="12dp"
-                            android:paddingTop="18dp"
-                            android:paddingBottom="4dp"
+                            android:paddingTop="28dp"
+                            android:paddingBottom="8dp"
                             android:clickable="true"
                             android:focusable="true"/>
                     </LinearLayout>
@@ -1258,11 +1337,11 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Team chats"
-                    android:textSize="13sp"
+                    android:textSize="14sp"
                     android:textColor="@color/muted"
                     android:paddingStart="12dp"
-                    android:paddingTop="18dp"
-                    android:paddingBottom="4dp"/>
+                    android:paddingTop="28dp"
+                    android:paddingBottom="8dp"/>
                 <LinearLayout
                     android:id="@+id/historyList"
                     android:layout_width="match_parent"
@@ -1270,57 +1349,51 @@
                     android:orientation="vertical"/>
             </LinearLayout>
         </ScrollView>
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/line"/>
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
             <LinearLayout
-                android:id="@+id/drawerProfile"
-                android:layout_width="0dp"
-                android:layout_weight="1"
+                android:id="@+id/drawerBar"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal"
+                android:layout_gravity="bottom"
                 android:gravity="center_vertical"
-                android:paddingStart="22dp"
-                android:paddingEnd="8dp"
-                android:paddingVertical="14dp"
-                android:foreground="?attr/selectableItemBackground"
-                android:clickable="true"
-                android:focusable="true">
-                <TextView
-                    android:id="@+id/tvInitial"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
-                    android:textSize="14sp"
-                    android:textColor="@color/on_button"
-                    app:fontFamily="@font/geist_medium"
-                    android:gravity="center"
-                    android:background="@drawable/bg_button_circle"/>
-                <TextView
-                    android:id="@+id/drawerName"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Add your name"
-                    android:textSize="15sp"
+                android:orientation="horizontal"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="18dp">
+                <ImageButton
+                    android:id="@+id/btnDrawerSettings"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:src="@drawable/ic_settings"
+                    android:background="@drawable/bg_round_line"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Settings"
+                    android:scaleType="center"/>
+                <EditText
+                    android:id="@+id/etSearch"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:layout_marginHorizontal="9dp"
+                    android:hint="Search"
+                    android:inputType="text"
+                    android:imeOptions="actionDone"
+                    android:textSize="16sp"
                     android:textColor="@color/ink"
-                    android:maxLines="1"
-                    android:ellipsize="end"
-                    android:layout_marginStart="12dp"/>
+                    android:textColorHint="@color/muted"
+                    android:background="@drawable/bg_round_line"
+                    android:paddingHorizontal="20dp"
+                    android:importantForAutofill="no"/>
+                <ImageButton
+                    android:id="@+id/btnDrawerNewChat"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:src="@drawable/ic_edit"
+                    app:tint="@color/on_button"
+                    android:background="@drawable/bg_button_circle"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="New chat"
+                    android:scaleType="center"/>
             </LinearLayout>
-            <ImageButton
-                android:id="@+id/btnDrawerSettings"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginEnd="12dp"
-                android:src="@drawable/ic_settings"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Settings"
-                android:scaleType="center"/>
-        </LinearLayout>
+        </FrameLayout>
     </LinearLayout>
 </androidx.drawerlayout.widget.DrawerLayout>

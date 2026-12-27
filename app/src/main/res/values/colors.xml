@@ -11,4 +11,8 @@
     <color name="on_button">#FFFFFF</color>
     <color name="segment">#FFFFFF</color>
     <color name="danger">#B3261E</color>
+    <color name="base">#F1F2EE</color>
+    <color name="raised">#E6E8E2</color>
+    <color name="raised_line">#D9DBD4</color>
+    <color name="scrim">#59000000</color>
 </resources>

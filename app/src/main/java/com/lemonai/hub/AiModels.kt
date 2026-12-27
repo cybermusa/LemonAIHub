@@ -20,7 +20,9 @@ data class ChatMessage(
     /** One line about how the answer was made, for example "Planned, built and reviewed". */
     val summary: String = "",
     /** Longer notes shown when the summary is tapped. */
-    val details: String = ""
+    val details: String = "",
+    /** The AI that wrote this answer, or -1. */
+    val engine: Int = -1
 ) {
     companion object {
         /** Sender label of small grey notices. The older app versions used the other two. */

@@ -7,4 +7,5 @@
     <string name="choose_repo">Choose from my repositories</string>
     <string name="repo_and_branch">%1$s, branch %2$s</string>
     <string name="version">Version %1$s</string>
+    <string name="open_on_site">Open this part in %1$s</string>
 </resources>

@@ -23,6 +23,17 @@ object ProjectFiles {
 
     fun isEdit(body: String) = edit.containsMatchIn(body)
 
+    /**
+     * The files of several answers together. A later answer replaces the files it sends again,
+     * and its edits build on a file that an earlier answer made.
+     */
+    fun changesIn(answers: List<String>): List<Change> = answers.map(::changesIn).fold(emptyList()) { old, new ->
+        old.filter { o ->
+            val again = new.filter { it.path == o.path }
+            again.isEmpty() || (!isEdit(o.text) && again.all { isEdit(it.text) })
+        } + new
+    }
+
     /** Only blocks that say which file they are. Commands and examples in an answer are not project files. */
     fun changesIn(answer: String): List<Change> = MarkdownText.parse(answer)
         .filterIsInstance<MarkdownText.Code>()
@@ -152,7 +163,7 @@ object ProjectFiles {
 
     // ---------------------------------------------------------------- what the AI is told
 
-    private const val NOTE_START = "\n\n[Note from the LimeAI app]\n"
+    const val NOTE_START = "\n\n[Note from the LimeAI app]\n"
 
     /** The app's own note is not part of what the user wrote. */
     fun withoutNote(message: String) = message.substringBefore(NOTE_START.trim()).trimEnd()
@@ -176,7 +187,7 @@ object ProjectFiles {
         append("If the message asks for software or a change to it:\n").append(FORMAT)
         append("\n- For a new Android app include every Gradle file and use Gradle 8.9, Android Gradle plugin 8.7.3, Kotlin 2.0.21, Java 17 and compileSdk 35. ")
         append("Do not depend on binary files or on gradlew, and draw icons as vector XML. The app adds the GitHub build file.\n")
-        append("If it is only a question, answer it normally without FILE lines.")
+        append("If it is only a question, a plan or a check, answer it normally without FILE lines.")
     }
 
     fun fixRequest(repo: String, report: String, advice: String, files: Map<String, String>, attempt: Int): String = buildString {

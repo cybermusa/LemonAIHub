@@ -3,6 +3,13 @@ name: Build and Release LimeAI APK
 on:
   push:
     branches: [ "main", "master" ]
+    # Other files in this repository are no reason for a new version of the app.
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:

@@ -28,12 +28,24 @@ object MarkdownText {
     data class Choices(val question: String, val choices: List<Choice>) : Segment
     data class Choice(val label: String, val query: String)
 
+    /** [id] is a file of [Pictures]. The size is the one on the AI's page. */
+    data class Picture(val id: String, val alt: String, val width: Int, val height: Int)
+    data class Gallery(val pictures: List<Picture>) : Segment
+    data class Row(val picture: Picture, val body: List<Segment>) : Segment
+    data class Form(val fields: List<Field>, val button: String) : Segment
+    data class Field(val kind: Kind, val label: String, val hint: String, val options: List<String>, val chosen: Set<Int>)
+    enum class Kind { ONE, MANY, TEXT }
+    data object Divider : Segment
+
+    /** A part of the answer that only works on the AI's own page, such as a video or a small app. */
+    data object Elsewhere : Segment
+
     private val fence = Regex("(?m)^[ \\t]*(`{3,})([\\w+#.-]*)[^\\n]*\\n([\\s\\S]*?)^[ \\t]*\\1[ \\t]*$")
     private val fileHeader =
         Regex("^\\s*(?://|#|--|;|<!--|/\\*+)?\\s*(?:FILE|FILENAME|PATH)\\s*:\\s*(.+?)\\s*(?:-->|\\*/)?\\s*$")
     private val inline = Regex(
         "\\*\\*(.+?)\\*\\*|`([^`\\n]+)`|\\[([^\\[\\]\\n]+)]\\((https?://[^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)|" +
-            "(?<![*\\w])\\*([^*\\s](?:[^*\\n]*[^*\\s])?)\\*(?![*\\w])"
+            "(?<![*\\w])\\*([^*\\s](?:[^*\\n]*[^*\\s])?)\\*(?![*\\w])|~~(.+?)~~"
     )
     private val keyword = Regex(
         "\\b(?:fun|val|var|class|object|interface|import|package|return|if|else|for|while|when|null|true|false|" +
@@ -56,7 +68,7 @@ object MarkdownText {
     // Gemini's tags. An attribute value may hold any character, even ">".
     private const val ATTRS = "(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?"
     private const val KNOWN = "lmdx|Sequence|Steps|Step|Timeline|TimelineEvent|ElicitationsGroup|Elicitations|Elicitation|" +
-        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget"
+        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeForm|LimeField|LimeOption|LimeFrame"
     private val attr = Regex("([A-Za-z_][\\w-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
     private val choiceTag = Regex(
         "<(ElicitationsGroup|Elicitations)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)|<FollowUp\\b($ATTRS)(?:/>|>[\\s\\S]*?</FollowUp\\s*>)"
@@ -65,6 +77,10 @@ object MarkdownText {
     private val pictureTag = Regex("<(Image|Carousel|TemplateWidget)\\b$ATTRS(?:/>|>[\\s\\S]*?</\\1\\s*>)")
     private val stepTag = Regex("<(Step|TimelineEvent)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)")
     private val stepsTag = Regex("<(Sequence|Steps|Timeline)\\b$ATTRS>([\\s\\S]*?)</\\1\\s*>")
+    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>")
+    private val fieldTag = Regex("<LimeField\\b($ATTRS)>([\\s\\S]*?)</LimeField>")
+    private val formOption = Regex("<LimeOption\\b($ATTRS)/>")
+    private val picture = Regex("!\\[([^\\]\\n]*)]\\(pic:([0-9a-f]{40})(?: \"(\\d+)x(\\d+)\")?\\)")
     private val anyTag = Regex("</?(?:$KNOWN)\\b$ATTRS/?>")
     private val rule = Regex("^\\s*(?:-{3,}|\\*{3,}|_{3,})\\s*$")
     private val tableLine = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(?:\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$")
@@ -104,8 +120,37 @@ object MarkdownText {
     private fun show(text: String) = text.replace(HIDDEN, '<')
     private const val HIDDEN = '\u0002'
 
+    private fun toPicture(m: MatchResult) =
+        Picture(m.groupValues[2], m.groupValues[1].trim(), m.groupValues[3].toIntOrNull() ?: 0, m.groupValues[4].toIntOrNull() ?: 0)
+
+    private fun toForm(tag: String, body: String): Form {
+        val fields = fieldTag.findAll(body).map { f ->
+            val a = attributes(f.groupValues[1])
+            val options = formOption.findAll(f.groupValues[2]).map { attributes(it.groupValues[1]) }.toList()
+            val kind = when (a["kind"]) { "one" -> Kind.ONE; "many" -> Kind.MANY; else -> Kind.TEXT }
+            Field(kind, a["label"].orEmpty(), a["hint"].orEmpty(), options.map { it["label"].orEmpty() }, options.indices.filter { options[it]["on"] == "1" }.toSet())
+        }.toList()
+        return Form(fields, attributes(tag)["button"].orEmpty())
+    }
+
     private fun addText(out: MutableList<Segment>, source: String) {
         val text = hide(source)
+        var pos = 0
+        for (m in ownTag.findAll(text)) {
+            addWithChoices(out, text.substring(pos, m.range.first))
+            pos = m.range.last + 1
+            if (m.value.startsWith("<LimeForm")) toForm(m.groupValues[2], m.groupValues[3]).let { if (it.fields.isNotEmpty()) out.add(it) }
+            else if (m.value.startsWith("<LimeFrame")) { if (out.lastOrNull() != Elsewhere) out.add(Elsewhere) }
+            else {
+                val image = picture.find(m.groupValues[1])
+                val body = parse(show(if (image == null) m.groupValues[1] else m.groupValues[1].removeRange(image.range)))
+                if (image == null) out.addAll(body) else out.add(Row(toPicture(image), body))
+            }
+        }
+        addWithChoices(out, text.substring(pos))
+    }
+
+    private fun addWithChoices(out: MutableList<Segment>, text: String) {
         var pos = 0
         for (m in choiceTag.findAll(text)) {
             val group = m.groupValues[1].isNotEmpty()
@@ -127,7 +172,7 @@ object MarkdownText {
         val lines = withoutTags(text).lines()
         val plain = mutableListOf<String>()
         fun flush() {
-            val t = plain.joinToString("\n") { if (rule.matches(it)) "" else it }
+            val t = plain.joinToString("\n")
                 .replace(Regex("\\n(?:[ \\t]*\\n){2,}"), "\n\n").trim('\n', ' ', '\t', '\r')
             if (t.isNotEmpty()) out.add(Text(show(t)))
             plain.clear()
@@ -141,6 +186,19 @@ object MarkdownText {
                 while (i < lines.size && '|' in lines[i] && lines[i].isNotBlank()) rows.add(cells(lines[i++]))
                 val width = rows.maxOf { it.size }
                 out.add(Table(rows.map { it + List(width - it.size) { "" } }))
+            } else if (rule.matches(lines[i])) {
+                flush()
+                if (out.isNotEmpty() && out.last() != Divider) out.add(Divider)
+                i++
+            } else if (picture.containsMatchIn(lines[i])) {
+                val found = picture.findAll(lines[i]).toList()
+                val words = picture.replace(lines[i], "").trim()
+                if (words.any { it.isLetterOrDigit() }) plain.add(words)
+                flush()
+                val last = out.lastOrNull()
+                val added = found.map(::toPicture)
+                if (last is Gallery && words.isEmpty()) out[out.size - 1] = Gallery(last.pictures + added) else out.add(Gallery(added))
+                i++
             } else {
                 plain.add(lines[i++])
             }
@@ -149,15 +207,22 @@ object MarkdownText {
     }
 
     private fun cells(line: String): List<String> =
-        line.trim().removePrefix("|").removeSuffix("|").split(Regex("(?<!\\\\)\\|")).map { show(it.trim().replace("\\|", "|")) }
+        line.trim().removePrefix("|").removeSuffix("|").split(Regex("(?<!\\\\)\\|"))
+            .map { show(picture.replace(it, "$1").trim().replace("\\|", "|")) }
 
     /** The answer as clean text to copy or share. Code and tables stay as they are. */
     fun readable(source: String): String {
-        if (!hasTags(source)) return source
+        if (!hasTags(source) && !picture.containsMatchIn(source)) return source
         val out = StringBuilder()
         var pos = 0
         fun add(text: String) {
-            val buttons = choiceTag.replace(hide(text)) { m ->
+            val forms = ownTag.replace(picture.replace(hide(text)) { if (it.groupValues[1].isBlank()) "" else "(${it.groupValues[1]})" }) { m ->
+                if (!m.value.startsWith("<LimeForm")) m.value
+                else toForm(m.groupValues[2], m.groupValues[3]).fields.joinToString("\n\n", "\n\n", "\n\n") { f ->
+                    (listOf(f.label) + f.options.map { "- $it" }).filter { it.isNotEmpty() }.joinToString("\n")
+                }
+            }
+            val buttons = choiceTag.replace(forms) { m ->
                 val parts = mutableListOf<Segment>()
                 addText(parts, m.value)
                 parts.joinToString("\n\n", "\n\n", "\n\n") { p ->
@@ -174,6 +239,23 @@ object MarkdownText {
         }
         add(source.substring(pos))
         return out.toString().trim()
+    }
+
+    /**
+     * The saved Gemini answer has its own tags where the page shows pictures. This puts the pictures
+     * of the page, [shown], back in their places.
+     */
+    fun withPictures(saved: String, shown: String): String {
+        val groups = mutableListOf<MutableList<String>>()
+        var end = -1
+        for (m in picture.findAll(shown)) {
+            if (end >= 0 && shown.substring(end, m.range.first).isBlank()) groups.last() += m.value else groups += mutableListOf(m.value)
+            end = m.range.last + 1
+        }
+        if (groups.isEmpty()) return saved
+        val left = groups.toMutableList()
+        val text = pictureTag.replace(saved) { if (left.isEmpty()) "" else left.removeAt(0).joinToString("\n\n", "\n\n", "\n\n") }
+        return (text + left.joinToString("") { "\n\n" + it.joinToString("\n\n") }).trim()
     }
 
     private fun toCode(lang: String, raw: String): Code {
@@ -206,45 +288,62 @@ object MarkdownText {
                 number.isNotEmpty() -> trimmed
                 else -> line
             }
-            var pos = 0
-            for (m in inline.findAll(content)) {
-                sb.append(content, pos, m.range.first)
-                val s = sb.length
-                if (m.groupValues[1].isNotEmpty()) {
-                    sb.append(m.groupValues[1].replace("`", ""))
-                    sb.setSpan(StyleSpan(Typeface.BOLD), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                } else if (m.groupValues[3].isNotEmpty()) {
-                    sb.append(m.groupValues[3].replace("**", ""))
-                    sb.setSpan(URLSpan(m.groupValues[4]), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                } else if (m.groupValues[5].isNotEmpty()) {
-                    sb.append(m.groupValues[5])
-                    sb.setSpan(StyleSpan(Typeface.ITALIC), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                } else {
-                    sb.append(m.groupValues[2])
-                    if (android.os.Build.VERSION.SDK_INT >= 28) {
-                        sb.setSpan(TypefaceSpan(mono), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    } else {
-                        sb.setSpan(TypefaceSpan("monospace"), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    }
-                    sb.setSpan(BackgroundColorSpan(codeBackground), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(RelativeSizeSpan(0.9f), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-                pos = m.range.last + 1
-            }
-            sb.append(content, pos, content.length)
+            addInline(sb, content, codeBackground, mono)
             if (heading) {
                 sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 val size = if (level == 1) 1.3f else if (level == 2) 1.2f else 1.1f
                 sb.setSpan(RelativeSizeSpan(size), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             // Wrapped lines of a list item line up with its text, and nested items move in.
-            val lead = if (quote) unit else indent / 2 * unit / 2
+            val lead = indent / 2 * unit / 2
             val hang = if (bullet || number.isNotEmpty()) unit else 0
-            if (lead + hang > 0) {
+            if (quote) {
+                sb.setSpan(QuoteBar(unit), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            } else if (lead + hang > 0) {
                 sb.setSpan(LeadingMarginSpan.Standard(lead, lead + hang), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
         return sb
+    }
+
+    /** The line beside a quote. */
+    private class QuoteBar(private val unit: Int) : LeadingMarginSpan {
+        override fun getLeadingMargin(first: Boolean) = unit
+
+        override fun drawLeadingMargin(
+            c: android.graphics.Canvas, p: android.graphics.Paint, x: Int, dir: Int, top: Int, baseline: Int, bottom: Int,
+            text: CharSequence, start: Int, end: Int, first: Boolean, layout: android.text.Layout
+        ) {
+            val alpha = p.alpha
+            p.alpha = alpha / 4
+            val at = x + dir * unit / 8f
+            c.drawRect(at, top.toFloat(), at + dir * unit / 6f, bottom.toFloat(), p)
+            p.alpha = alpha
+        }
+    }
+
+    private fun addInline(sb: SpannableStringBuilder, content: String, codeBackground: Int, mono: Typeface) {
+        var pos = 0
+        for (m in inline.findAll(content)) {
+            sb.append(content, pos, m.range.first)
+            val s = sb.length
+            val (bold, code, label, url, italic) = m.destructured
+            fun mark(span: Any) = sb.setSpan(span, s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            when {
+                bold.isNotEmpty() -> { addInline(sb, bold, codeBackground, mono); mark(StyleSpan(Typeface.BOLD)) }
+                label.isNotEmpty() -> { sb.append(label.replace("**", "")); mark(URLSpan(url)) }
+                italic.isNotEmpty() -> { addInline(sb, italic, codeBackground, mono); mark(StyleSpan(Typeface.ITALIC)) }
+                code.isNotEmpty() -> {
+                    sb.append(code)
+                    mark(if (android.os.Build.VERSION.SDK_INT >= 28) TypefaceSpan(mono) else TypefaceSpan("monospace"))
+                    mark(BackgroundColorSpan(codeBackground))
+                    mark(RelativeSizeSpan(0.9f))
+                }
+                else -> { addInline(sb, m.groupValues[6], codeBackground, mono); mark(android.text.style.StrikethroughSpan()) }
+            }
+            pos = m.range.last + 1
+        }
+        sb.append(content, pos, content.length)
     }
 
     fun highlight(code: String, accent: Int): CharSequence {
