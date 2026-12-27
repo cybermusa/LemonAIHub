@@ -106,6 +106,8 @@ class MainActivity : AppCompatActivity() {
 
     /** What the Gemini page did not offer last time, so that the note is shown once. */
     private var geminiMissed: List<String> = emptyList()
+    /** An upload that was allowed once: the chat and the repository. The next upload uses it up. */
+    private var allowedOnce: Pair<String, String>? = null
     private var forceNextStep = false
     private var steps = listOf<ProgressStep>()
 
@@ -149,6 +151,9 @@ class MainActivity : AppCompatActivity() {
             pendingAudioRequest = null
             if (granted) request?.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request?.deny()
         }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -210,6 +215,11 @@ class MainActivity : AppCompatActivity() {
     private fun isNight(c: Configuration) =
         c.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
+    override fun onStart() {
+        super.onStart()
+        TaskService.clear(this)
+    }
+
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()
@@ -217,6 +227,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainScope.cancel()
+        TaskService.stop(this)
         webViews.forEach { it?.destroy() }
         super.onDestroy()
     }
@@ -604,16 +615,24 @@ class MainActivity : AppCompatActivity() {
         val prompt = binding.etPrompt.text?.toString()?.trim().orEmpty()
         val files = stagedAttachments.toList()
         if (prompt.isEmpty() && files.isEmpty()) return
-        val zip = currentSession.messages.lastOrNull { it.zipFile?.exists() == true }?.zipFile
-        if (files.isEmpty() && zip != null && GitHubSyncManager.isGitHubPushCommand(prompt)) {
-            hideKeyboard()
-            confirmPush(zip) { sendToAi(prompt, files) }
-        } else {
-            sendToAi(prompt, files)
+        val wish = PushIntent.read(prompt)
+        if (wish.refuses) currentSession.pushRepo = ""
+        when {
+            !wish.wants -> sendToAi(prompt, files)
+            GitHubSyncManager.isConnected(this) -> sendWithGitHub(prompt, files, wish)
+            else -> {
+                hideKeyboard()
+                connectGitHub(onWithout = { if (!busy()) sendToAi(prompt, files) }) { sendWithGitHub(prompt, files, wish) }
+            }
         }
     }
 
     private fun sendToAi(prompt: String, files: List<StagedAttachment>) {
+        showUserMessage(prompt, files)
+        runTask(prompt, files)
+    }
+
+    private fun showUserMessage(prompt: String, files: List<StagedAttachment>) {
         binding.etPrompt.text?.clear()
         stagedAttachments.clear()
         renderAttachmentChips()
@@ -623,7 +642,6 @@ class MainActivity : AppCompatActivity() {
         val shown = listOf(prompt, if (files.isEmpty()) "" else "$ATTACHED$names]")
             .filter { it.isNotEmpty() }.joinToString("\n\n")
         addMessage(ChatMessage(isUser = true, senderLabel = "You", text = shown))
-        runTask(prompt, files)
     }
 
     private fun redoLast() {
@@ -662,8 +680,18 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- running a task
 
     private fun runTask(prompt: String, files: List<StagedAttachment>) {
-        launchTask { if (currentSession.mode == MODE_TEAM) runTeam(prompt, files) else runSingle(prompt, files) }
+        launchTask {
+            val target = chatTarget()
+            if (target == null) runAi(prompt, files) else runWithGitHub(prompt, files, target, asked = false)
+        }
     }
+
+    /** What the AIs get to know when the result goes to GitHub. */
+    private class GitHubContext(val note: String, val project: File?)
+
+    /** Returns the answer with all its files, or null when there is none. */
+    private suspend fun runAi(prompt: String, files: List<StagedAttachment>, github: GitHubContext? = null): String? =
+        if (currentSession.mode == MODE_TEAM) runTeam(prompt, files, github) else runSingle(prompt, files, github)
 
     /** Runs one job at a time and always puts the screen back when it ends, fails or is stopped. */
     private fun launchTask(block: suspend () -> Unit) {
@@ -676,6 +704,7 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 if (taskJob === job && !isDestroyed) {
                     taskJob = null
+                    TaskService.stop(this@MainActivity)
                     steps = emptyList()
                     chatAdapter.setProgress(null)
                     binding.btnSend.setImageResource(R.drawable.ic_send)
@@ -725,10 +754,10 @@ class MainActivity : AppCompatActivity() {
      * ChatGPT plans, Gemini writes, Claude reviews. Claude's findings go back to Gemini
      * until Claude approves or [MAX_ROUNDS] is reached.
      */
-    private suspend fun runTeam(userPrompt: String, files: List<StagedAttachment>) {
+    private suspend fun runTeam(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): String? {
         val log = mutableListOf<String>()
         setSteps(teamSteps(0, "ChatGPT is planning", emptyList()))
-        attachFiles(EngineConfigStore.IDX_CHATGPT, files)
+        attachFiles(EngineConfigStore.IDX_CHATGPT, files, github?.project)
         val plan = sendAndWaitForReply(
             EngineConfigStore.IDX_CHATGPT,
             """
@@ -740,12 +769,13 @@ class MainActivity : AppCompatActivity() {
             - For software, specify exact file paths, UI/UX requirements, edge cases, and verification checks.
 
             User Request:
-            """.trimIndent() + "\n" + userPrompt
-        ) ?: return
+            """.trimIndent() + "\n" + userPrompt +
+                if (github?.project == null) "" else "\n\nThe current project is attached as ${ProjectFiles.REPO_FILE}. Plan the change for that project."
+        ) ?: return null
         val planNote = "${"%,d".format(plan.length)} characters"
         log += "ChatGPT wrote the plan ($planNote)."
 
-        attachFiles(EngineConfigStore.IDX_GEMINI, files)
+        attachFiles(EngineConfigStore.IDX_GEMINI, files, github?.project)
         var draft = ""
         var zip: ZipPackager.PackagedZip? = null
         var explanation = ""
@@ -764,16 +794,18 @@ class MainActivity : AppCompatActivity() {
                 2. Never leave placeholders or incomplete TODOs.
                 3. At the end, write a clear, well-structured explanation of what you made and how to use it.
                 4. Write the explanation in the same language as the User Request.
-                """.trimIndent() + "\n\nOriginal User Request:\n$userPrompt\n\nMaster Plan:\n$plan\n[Build-Round-1]"
+                """.trimIndent() + "\n\nOriginal User Request:\n$userPrompt\n\nMaster Plan:\n$plan${github?.note.orEmpty()}\n[Build-Round-1]"
             } else {
                 """
                 The Senior Auditor reviewed your work and found issues that MUST be fixed.
                 Fix EVERY issue listed below and rewrite ALL files completely with // FILE: path/filename.ext at the top of each code block, followed by an updated explanation.
-                """.trimIndent() + "\n\nAudit Feedback:\n$feedback\n[Fix-Round-$round]"
+                """.trimIndent() + "\n\nAudit Feedback:\n$feedback" +
+                    (if (github == null) "" else "\n\nSEARCH and REPLACE changes are still fine for files that exist in the repository. Send every change again, not only the new ones.") +
+                    "\n[Fix-Round-$round]"
             }
             val written = sendAndWaitForReply(EngineConfigStore.IDX_GEMINI, request)
             if (written == null) {
-                if (round == 1) return
+                if (round == 1) return null
                 log += "Gemini did not answer the fix request, so this is the round ${round - 1} version."
                 break
             }
@@ -794,7 +826,9 @@ class MainActivity : AppCompatActivity() {
                 STRICT RESPONSE FORMAT:
                 - If everything is complete and matches the user request: start your response with APPROVED: followed by a clean, helpful final explanation for the user, in the same language as the User Request.
                 - If there is ANY bug or missing part: start your response with NEEDS_FIX: followed by an exact numbered list of fixes.
-                """.trimIndent() + "\n\nUser Request:\n$userPrompt\n\nOutput (Round $round):\n$draft\n[Audit-Round-$round]"
+                """.trimIndent() + "\n\nUser Request:\n$userPrompt\n\nOutput (Round $round):\n$draft" +
+                    (if (github == null) "" else "\n\nSEARCH and REPLACE blocks are changes to files that already exist in the repository. They are allowed and complete.") +
+                    "\n[Audit-Round-$round]"
             )
             if (review == null) {
                 log += "Claude did not review round $round."
@@ -822,16 +856,19 @@ class MainActivity : AppCompatActivity() {
             else -> "Planned and built, not reviewed"
         }
         addAnswer(text, zip, summary, log.joinToString("\n\n"))
+        return draft
     }
 
-    private suspend fun runSingle(userPrompt: String, files: List<StagedAttachment>) {
+    private suspend fun runSingle(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): String? {
         val engine = currentSession.mode
         setSteps(listOf(ProgressStep("${engines[engine].name} is answering", "", StepState.BUSY)))
-        attachFiles(engine, files)
-        var reply = sendAndWaitForReply(engine, userPrompt) ?: return
-        if (engine == EngineConfigStore.IDX_GEMINI) reply = withGeminiButtons(userPrompt, reply)
+        attachFiles(engine, files, github?.project)
+        val request = userPrompt + github?.note.orEmpty()
+        var reply = sendAndWaitForReply(engine, request) ?: return null
+        if (engine == EngineConfigStore.IDX_GEMINI) reply = withGeminiButtons(request, reply)
         val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
         addAnswer(reply, zip, engines[engine].name, "")
+        return reply
     }
 
     private suspend fun addAnswer(text: String, zip: ZipPackager.PackagedZip?, summary: String, details: String) {
@@ -852,12 +889,14 @@ class MainActivity : AppCompatActivity() {
         geminiListLoadedAt = 0
     }
 
-    private suspend fun attachFiles(engine: Int, files: List<StagedAttachment>) {
+    private suspend fun attachFiles(engine: Int, files: List<StagedAttachment>, project: File? = null) {
         // Before the files, because changing the mode afterwards could drop them.
         if (engine == EngineConfigStore.IDX_GEMINI) prepareGemini()
-        if (files.isEmpty()) return
+        if (files.isEmpty() && project == null) return
         setStepNote("Attaching files")
-        injectFilesIntoWebView(engine, files)
+        project?.let { injectLocalFileIntoWebView(engine, it, "text/plain") }
+        if (files.isNotEmpty() && project != null) delay(1500)
+        if (files.isNotEmpty()) injectFilesIntoWebView(engine, files)
         delay(1500)
     }
 
@@ -1098,13 +1137,16 @@ class MainActivity : AppCompatActivity() {
         chatAdapter = ChatAdapter(
             chatMessages,
             onZipClicked = ::openZip,
-            onPushZip = { confirmPush(it, null) },
+            onPushZip = ::pushZip,
             onShare = ::shareText,
             onRedo = ::redoLast,
             onChoice = { if (!busy()) sendToAi(it, emptyList()) },
             onSkip = { forceNextStep = true }
         )
-        binding.rvChat.layoutManager = LinearLayoutManager(this)
+        // The list would keep the last tapped text in view and jump back to it while a task runs.
+        binding.rvChat.layoutManager = object : LinearLayoutManager(this) {
+            override fun getFocusedChild(): View? = null
+        }
         binding.rvChat.adapter = chatAdapter
         binding.rvChat.itemAnimator = null
     }
@@ -1254,7 +1296,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupDrawer() {
         binding.drawerNewChat.setOnClickListener { if (!busy()) startNewChat() }
         binding.drawerAccounts.setOnClickListener { showEngineLayer(activeEngine) }
-        binding.drawerSettings.setOnClickListener { showSettingsLayer() }
+        binding.btnDrawerSettings.setOnClickListener { showSettingsLayer() }
         binding.drawerProfile.setOnClickListener { askForName() }
         binding.btnRefreshGemini.setOnClickListener { if (!busy()) refreshGeminiChats(force = true) }
         binding.btnSearch.setOnClickListener {
@@ -1498,7 +1540,7 @@ class MainActivity : AppCompatActivity() {
             ChatMessage(
                 isUser = user,
                 senderLabel = if (user) "You" else "Answer",
-                text = m.getString("text"),
+                text = m.getString("text").let { if (user) ProjectFiles.withoutNote(it) else it },
                 summary = if (user) "" else "Gemini"
             )
         }
@@ -1528,6 +1570,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.rowGitHub.setOnClickListener { if (GitHubSyncManager.isConnected(this)) disconnectGitHub() else connectGitHub() }
         binding.rowRepo.setOnClickListener { chooseRepo() }
+        binding.rowAlways.setOnClickListener { resetAlwaysAllowed() }
         binding.rowName.setOnClickListener { askForName() }
         binding.rowUpdate.setOnClickListener { AppUpdater.checkForUpdate(this, mainScope, showNoUpdateToast = true) }
         binding.rowDeleteAll.setOnClickListener { deleteAllChats() }
@@ -1550,6 +1593,9 @@ class MainActivity : AppCompatActivity() {
         val connected = GitHubSyncManager.isConnected(this)
         binding.tvGitHub.text = if (connected) "Connected as ${GitHubSyncManager.getUsername(this)}" else "Not connected"
         binding.tvRepo.text = repoLabel()
+        val always = GitHubSyncManager.alwaysAllowed(this)
+        binding.rowAlways.isVisible = always.isNotEmpty()
+        binding.tvAlways.text = always.sorted().joinToString("\n")
         binding.tvName.text = settings.userName.ifEmpty { "Not set" }
         binding.tvVersion.text = getString(R.string.version, BuildConfig.VERSION_NAME)
         binding.tvModel.text = settings.geminiModel.ifEmpty { "Gemini's own choice" }
@@ -1630,46 +1676,359 @@ class MainActivity : AppCompatActivity() {
     private fun repoLabel() =
         "${GitHubSyncManager.getSelectedRepo(this)}, branch ${GitHubSyncManager.getSelectedBranch(this)}"
 
-    /** A push changes a real repository, so it always asks first. [onAskAi] sends the message to the AI instead. */
-    private fun confirmPush(zip: File, onAskAi: (() -> Unit)?) {
+    private enum class Permission { DECLINE, ONCE, ALWAYS }
+
+    /** Where files made in this chat go, or null when they stay on the phone. */
+    private fun chatTarget(): GitHubPublisher.Target? = currentSession
+        .takeIf { it.pushRepo.isNotEmpty() && GitHubSyncManager.isConnected(this) }
+        ?.let { GitHubPublisher.Target(it.pushRepo, it.pushBranch) }
+
+    /** The message asks for an upload: finds the repository and gets permission before any work starts. */
+    private fun sendWithGitHub(prompt: String, files: List<StagedAttachment>, wish: PushIntent.Result) {
+        if (busy()) return
+        val attachedZip = files.singleOrNull()?.takeIf { it.name.endsWith(".zip", ignoreCase = true) }
+        val lastZip = currentSession.messages.lastOrNull { it.zipFile?.exists() == true }?.zipFile
+        showUserMessage(prompt, files)
+        launchTask {
+            setSteps(listOf(ProgressStep("Checking your GitHub repository", "", StepState.BUSY)), canSkip = false)
+            var named: String? = null
+            val target = try {
+                named = wish.repo ?: ownRepoNamedIn(prompt)
+                val repo = named ?: currentSession.pushRepo.ifEmpty { GitHubSyncManager.getSelectedRepo(this) }
+                val branch = wish.branch ?: when {
+                    repo.equals(currentSession.pushRepo, true) -> currentSession.pushBranch
+                    repo.equals(GitHubSyncManager.getSelectedRepo(this), true) -> GitHubSyncManager.getSelectedBranch(this)
+                    else -> null
+                }
+                GitHubPublisher(this).open(repo, branch)
+            } catch (e: GitHubPublisher.Problem) {
+                addStatus(e.message.orEmpty())
+                null
+            }
+            val onlyCommand = wish.isOnlyCommand(named)
+            val useZip = onlyCommand && !wish.future
+            val zipName = if (!useZip) null else attachedZip?.name ?: lastZip?.name?.takeIf { files.isEmpty() }
+            if (target == null || !mayUpload(target, zipName)) {
+                if (!onlyCommand) runAi(prompt, files)
+                return@launchTask
+            }
+            if (currentSession.pushRepo != target.repo || currentSession.pushBranch != target.branch) currentSession.pushSha = ""
+            currentSession.pushRepo = target.repo
+            currentSession.pushBranch = target.branch
+            saveSessions()
+            if (zipName != null) {
+                val changes = withContext(Dispatchers.IO) {
+                    try {
+                        (if (attachedZip != null) contentResolver.openInputStream(attachedZip.uri) else lastZip?.inputStream())
+                            ?.let(ZipPackager::readZip)
+                    } catch (_: java.io.IOException) {
+                        null
+                    }
+                }
+                if (changes.isNullOrEmpty()) addStatus("Could not find any files in $zipName.") else publish(target, changes, prompt)
+            } else if (onlyCommand && files.isEmpty()) {
+                val again = if (allowedOnce == null) "" else " You allowed one upload. LimeAI asks again before the one after it."
+                addStatus("Files made in this chat will go to ${target.repo}, branch ${target.branch}.$again")
+            } else {
+                runWithGitHub(prompt, files, target, asked = true)
+            }
+        }
+    }
+
+    private suspend fun ownRepoNamedIn(prompt: String): String? = try {
+        PushIntent.namedRepo(prompt, GitHubSyncManager.fetchUserRepos(GitHubSyncManager.getToken(this)).map { it.fullName })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun pushZip(zip: File) {
         if (busy()) return
         if (!GitHubSyncManager.isConnected(this)) {
-            connectGitHub { confirmPush(zip, onAskAi) }
+            connectGitHub { pushZip(zip) }
             return
         }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Push to GitHub?")
-            .setMessage("The files in ${zip.name} go to ${repoLabel()}, as one commit. Files with the same name are replaced.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Push") { _, _ ->
-                if (onAskAi != null) binding.etPrompt.text?.clear()
-                push(zip)
+        launchTask {
+            setSteps(listOf(ProgressStep("Checking your GitHub repository", "", StepState.BUSY)), canSkip = false)
+            try {
+                val target = chatTarget()
+                    ?: GitHubPublisher(this).open(GitHubSyncManager.getSelectedRepo(this), GitHubSyncManager.getSelectedBranch(this))
+                if (!mayUpload(target, zip.name)) return@launchTask
+                val changes = withContext(Dispatchers.IO) { ZipPackager.readZip(zip.inputStream()) }
+                if (changes.isEmpty()) addStatus("There are no files in ${zip.name}.")
+                else publish(target, changes, currentSession.title)
+            } catch (e: GitHubPublisher.Problem) {
+                addStatus(e.message.orEmpty())
+            } catch (_: java.io.IOException) {
+                addStatus("Could not open ${zip.name}.")
             }
-            .apply { if (onAskAi != null) setNeutralButton("Ask the AI") { _, _ -> onAskAi() } }
+        }
+    }
+
+    /** An upload changes a real repository, so it needs a yes: for this time, or for this repository from now on. */
+    private suspend fun mayUpload(target: GitHubPublisher.Target, what: String?): Boolean {
+        val once = currentSession.id to target.repo
+        if (target.repo in GitHubSyncManager.alwaysAllowed(this) || allowedOnce == once) return true
+        tellIfAway("LimeAI needs your permission", "Upload to ${target.repo}?")
+        val answer = askInChat(target, what)
+        when (answer) {
+            Permission.DECLINE -> {
+                currentSession.pushRepo = ""
+                addStatus("Nothing is uploaded. Ask again in the chat whenever you want it on GitHub.")
+                return false
+            }
+            Permission.ONCE -> allowedOnce = once
+            Permission.ALWAYS -> {
+                GitHubSyncManager.allowAlways(this, target.repo)
+                renderSettings()
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !TaskService.canNotify(this)) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return true
+    }
+
+    /** Shows the question as a card over the message box until it is answered or the task is stopped. */
+    private suspend fun askInChat(target: GitHubPublisher.Target, what: String?): Permission {
+        val card = binding.permissionCard
+        card.tvTarget.text = getString(R.string.repo_and_branch, target.repo, target.branch)
+        card.tvWhat.text = buildString {
+            append(if (what != null) "$what goes there as one commit." else "Files made in this chat go there.")
+            append(" Files with the same name are replaced. The AI sites get the code of this project.")
+            if (target.repo.equals(AppUpdater.REPO, true)) append(" This is LimeAI's own repository, so a finished build updates this app.")
+        }
+        card.tvMore.text = "If the build on GitHub fails, the AI reads the error, fixes the code and uploads again, up to $MAX_FIXES times. " +
+            "Key files such as .jks and .env are never sent to the AI sites.\n\n" +
+            "Allow is for this one upload and its fixes. Always allow is for every upload to this repository, and you can take it back in Settings."
+        card.tvMore.isVisible = false
+        card.ivMore.rotation = 0f
+        card.btnMore.setOnClickListener {
+            card.tvMore.isVisible = !card.tvMore.isVisible
+            card.ivMore.rotation = if (card.tvMore.isVisible) 180f else 0f
+        }
+        card.root.isVisible = true
+        binding.inputBox.isVisible = false
+        binding.rvChat.post { binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1) }
+        try {
+            return suspendCancellableCoroutine { cont ->
+                fun choose(p: Permission) {
+                    if (cont.isActive) cont.resume(p)
+                }
+                card.btnAllow.setOnClickListener { choose(Permission.ONCE) }
+                card.btnAlways.setOnClickListener { choose(Permission.ALWAYS) }
+                card.btnDecline.setOnClickListener { choose(Permission.DECLINE) }
+            }
+        } finally {
+            card.root.isVisible = false
+            binding.inputBox.isVisible = true
+        }
+    }
+
+    /** Lets the AI work on the project in the repository and uploads what it makes. */
+    private suspend fun runWithGitHub(prompt: String, files: List<StagedAttachment>, target: GitHubPublisher.Target, asked: Boolean) {
+        TaskService.start(this)
+        val context = try {
+            setSteps(listOf(ProgressStep("Reading ${target.repo}", "", StepState.BUSY)), canSkip = false)
+            val github = GitHubPublisher(this)
+            val head = github.head(target)
+            val isNew = head != null && head.sha != currentSession.pushSha
+            val project = if (head != null && isNew) github.readProject(target, head) else null
+            val file = project?.let { text ->
+                withContext(Dispatchers.IO) { File(cacheDir, ProjectFiles.REPO_FILE).apply { writeText(text) } }
+            }
+            GitHubContext(ProjectFiles.note(target.repo, attached = file != null, exists = head != null && !isNew), file) to head?.sha.orEmpty()
+        } catch (e: GitHubPublisher.Problem) {
+            addStatus(e.message.orEmpty())
+            return
+        }
+        val draft = runAi(prompt, files, context.first)
+        if (draft == null) {
+            allowedOnce = null
+            tellIfAway("LimeAI stopped", "There was no answer. Open the app to see why.")
+            return
+        }
+        currentSession.pushSha = context.second
+        val changes = ProjectFiles.changesIn(draft)
+        if (changes.isEmpty()) {
+            allowedOnce = null
+            if (asked) addStatus("This answer has no project files, so nothing was uploaded.")
+            tellIfAway("Your answer is ready", currentSession.title)
+        } else if (mayUpload(target, null)) {
+            publish(target, changes, prompt)
+        }
+    }
+
+    private fun showGitHubSteps(at: Int) {
+        val titles = listOf("Uploading to GitHub", "GitHub is building", "Looking for the release")
+        setSteps(titles.mapIndexed { i, title ->
+            ProgressStep(title, "", if (i < at) StepState.DONE else if (i == at) StepState.BUSY else StepState.WAITING)
+        }, canSkip = false)
+        // The answer above can be long, and the build is what matters now.
+        binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1)
+    }
+
+    /**
+     * Uploads, waits for the build and reports the release. When the build fails, the AI gets the
+     * error, fixes its code, and it starts over.
+     */
+    private suspend fun publish(target: GitHubPublisher.Target, first: List<ProjectFiles.Change>, prompt: String) {
+        TaskService.start(this)
+        allowedOnce = null
+        val github = GitHubPublisher(this)
+        val log = mutableListOf<String>()
+        var changes = first
+        var fixes = 0
+        var paths = emptySet<String>()
+        try {
+            while (true) {
+                showGitHubSteps(0)
+                val head = github.head(target)
+                val resolved = ProjectFiles.resolve(changes, head?.paths.orEmpty()) { github.readFile(target, it) }
+                val report: String
+                var link = ""
+                if (resolved.problems.isEmpty()) {
+                    val title = prompt.lineSequence().first().take(60)
+                    val message = if (fixes == 0) "LimeAI: $title" else "LimeAI: fix the build, try $fixes"
+                    val upload = github.upload(target, resolved.files, message, ::setStepNote)
+                    currentSession.pushSha = upload.sha
+                    paths = upload.paths
+                    val count = if (upload.count == 1) "1 file" else "${upload.count} files"
+                    if (!upload.changed && fixes > 0) {
+                        finish("The last fix changed nothing, so the build of ${target.repo} still fails.\n\n${log.last()}", "Build failed", log)
+                        return
+                    }
+                    log += if (upload.changed) "Uploaded $count: ${upload.url}" else "The repository already had these $count."
+                    addStatus(if (upload.changed) "Uploaded $count to ${target.repo}. Waiting for the build." else "${target.repo} already has these files. Checking its build.")
+
+                    showGitHubSteps(1)
+                    when (val build = github.watch(target, upload.sha, ::setStepNote)) {
+                        is GitHubPublisher.Build.None -> {
+                            val why = if (ProjectFiles.hasWorkflow(paths)) "Its workflow did not start for branch ${target.branch}, so there is no new release."
+                            else "This repository has no build, so there is no APK or release."
+                            finish("**Uploaded.** $count are in [${target.repo}](${upload.url}). $why", "Uploaded to GitHub", log)
+                            return
+                        }
+                        is GitHubPublisher.Build.Passed -> {
+                            showGitHubSteps(2)
+                            val release = github.findRelease(target, build.startedAt)
+                            log += "The build passed: ${build.url}"
+                            if (release == null) {
+                                finish("**The build passed**, but it did not publish a release with an APK. The files are in [${target.repo}](${upload.url}) and the result is on the [build page](${build.url}).", "Built on GitHub", log)
+                            } else {
+                                val tries = if (fixes == 0) "" else if (fixes == 1) " The build failed once and is fixed now." else " The build failed $fixes times and is fixed now."
+                                finish("**Done.** [${release.name}](${release.url}) is released from ${target.repo}.$tries\n\n[Download ${release.apkName}](${release.apkUrl})", "Released on GitHub", log)
+                                if (target.repo.equals(AppUpdater.REPO, true)) AppUpdater.checkForUpdate(this, mainScope)
+                            }
+                            return
+                        }
+                        is GitHubPublisher.Build.Cancelled -> {
+                            finish("The files are uploaded, but the [build](${build.url}) was cancelled on GitHub.", "Build cancelled", log)
+                            return
+                        }
+                        is GitHubPublisher.Build.TooLong -> {
+                            finish("The files are uploaded, but the [build](${build.url}) is still not done after 45 minutes. Look at it on GitHub.", "Still building", log)
+                            return
+                        }
+                        is GitHubPublisher.Build.Failed -> {
+                            report = build.report
+                            link = build.url
+                        }
+                    }
+                } else {
+                    report = resolved.problems.joinToString("\n\n")
+                }
+
+                val headline = BuildLog.headline(if (link.isEmpty()) report else report.substringAfter(":\n"))
+                log += if (link.isEmpty()) "Not uploaded: $headline" else "The build failed: $headline\n$link"
+                if (fixes == MAX_FIXES) {
+                    val state = if (link.isEmpty()) "The last fix could not be uploaded." else "The code on branch ${target.branch} does not build. See the [failed build]($link)."
+                    finish("**Not done.** The AI tried $MAX_FIXES fixes and it still does not work. $state No new version was released.\n\nLast error: `${headline.replace("`", "'")}`", "Build failed", log)
+                    return
+                }
+                fixes++
+                addStatus((if (link.isEmpty()) "These files are not ready to upload" else "The build failed") + ": $headline\nFixing it now, try $fixes of $MAX_FIXES.")
+                val fixed = askForFix(github, target, report, paths + head?.paths.orEmpty(), fixes)
+                if (fixed == null) {
+                    finish("**Not done.** The AI did not send a fix, so ${target.repo} has no new release. Write \"fix the build and upload to GitHub\" to go on.\n\nLast error: `${headline.replace("`", "'")}`", "Build failed", log)
+                    return
+                }
+                // Nothing of a refused answer is in the repository yet, so its good files go along again.
+                changes = if (link.isEmpty()) changes.filter { old -> fixed.none { it.path == old.path } } + fixed else fixed
+            }
+        } catch (e: GitHubPublisher.Problem) {
+            addStatus(e.message.orEmpty())
+            tellIfAway("GitHub upload stopped", e.message.orEmpty())
+        }
+    }
+
+    /** In team mode Claude looks for the cause first. The AI that wrote the code then fixes it. */
+    private suspend fun askForFix(
+        github: GitHubPublisher, target: GitHubPublisher.Target, report: String, paths: Set<String>, attempt: Int
+    ): List<ProjectFiles.Change>? {
+        val team = currentSession.mode == MODE_TEAM
+        val writer = if (team) EngineConfigStore.IDX_GEMINI else currentSession.mode
+        val name = engines[writer].name
+        setSteps(listOf(ProgressStep("Reading the failed files", "", StepState.BUSY)), canSkip = false)
+        val inReport = FILE_NAME_IN_REPORT.findAll(report).map { it.value }.toSet()
+        val wanted = paths.filter { p -> ProjectFiles.mayShow(p) && inReport.any { it == p || it.endsWith("/$p") } }
+            .ifEmpty { paths.filter { (it.contains(".gradle") || it.startsWith(ProjectFiles.WORKFLOWS) || it.endsWith("package.json")) && ProjectFiles.isReadable(it) } }
+        val current = linkedMapOf<String, String>()
+        for (p in wanted.take(6)) {
+            val text = github.readFile(target, p) ?: continue
+            if (current.values.sumOf { it.length } + text.length <= 60_000) current[p] = text
+        }
+
+        var advice = ""
+        if (team) {
+            setSteps(listOf(ProgressStep("Claude is looking for the cause", "", StepState.BUSY), ProgressStep("$name will fix it", "", StepState.WAITING)))
+            val code = current.entries.joinToString("\n\n") { "${it.key}:\n````\n${it.value.trimEnd()}\n````" }
+            advice = sendAndWaitForReply(
+                EngineConfigStore.IDX_CLAUDE,
+                "The build of ${target.repo} on GitHub failed. Find the exact cause and list the exact changes that fix it, file by file. " +
+                    "Also list any other mistake in this code that would fail the next build. Do not rewrite whole files.\n\n$report\n\n$code\n[GitHub-Review-$attempt]"
+            ).orEmpty()
+        }
+        val step = ProgressStep("$name is fixing it, try $attempt of $MAX_FIXES", "", StepState.BUSY)
+        setSteps(if (team) listOf(ProgressStep("Claude looked for the cause", "", StepState.DONE), step) else listOf(step))
+        attachFiles(writer, emptyList())
+        val reply = sendAndWaitForReply(writer, ProjectFiles.fixRequest(target.repo, report, advice, current, attempt)) ?: return null
+        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
+        addAnswer(reply, zip, "$name, fix $attempt", advice)
+        return ProjectFiles.changesIn(reply).ifEmpty { null }
+    }
+
+    /** The last message of an upload, also as a notification when the user is in another app. */
+    private suspend fun finish(text: String, summary: String, log: List<String>) {
+        addAnswer(text, null, summary, log.joinToString("\n\n"))
+        tellIfAway(summary, MarkdownText.style(text, 0, android.graphics.Typeface.DEFAULT).toString().lineSequence().first())
+    }
+
+    private fun tellIfAway(title: String, text: String) {
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) TaskService.tell(this, title, text)
+    }
+
+    private fun resetAlwaysAllowed() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Ask before every upload?")
+            .setMessage("LimeAI uploads to these repositories without asking:\n\n${GitHubSyncManager.alwaysAllowed(this).sorted().joinToString("\n")}")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Ask again") { _, _ ->
+                GitHubSyncManager.askAgain(this)
+                renderSettings()
+            }
             .show()
     }
 
-    private fun push(zip: File) = launchTask {
-        val repo = GitHubSyncManager.getSelectedRepo(this)
-        setSteps(listOf(ProgressStep("Pushing to $repo", "", StepState.BUSY)), canSkip = false)
-        val result = GitHubSyncManager.pushZipToGitHub(
-            ctx = this,
-            zipFile = zip,
-            ownerRepo = repo,
-            branch = GitHubSyncManager.getSelectedBranch(this),
-            commitMessage = "Update project from LimeAI (${zip.name})",
-            onProgress = ::setStepNote
-        )
-        addStatus(if (result.success) "${result.message}\n${result.commitUrl}" else result.message)
-    }
-
-    private fun connectGitHub(onConnected: () -> Unit = {}) {
+    private fun connectGitHub(onWithout: (() -> Unit)? = null, onConnected: () -> Unit = {}) {
         val v = DialogGithubBinding.inflate(layoutInflater)
         v.etClientId.setText(GitHubSyncManager.getClientId(this))
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("Connect GitHub")
             .setView(v.root)
             .setNegativeButton("Cancel", null)
+            .apply { if (onWithout != null) setNeutralButton("Send without GitHub") { _, _ -> onWithout() } }
             .create()
         var login: Job? = null
         fun status(text: String) {
@@ -1810,6 +2169,8 @@ class MainActivity : AppCompatActivity() {
         const val ENGINE_COUNT = 4
         const val MAX_ROUNDS = 3
         const val GEMINI_CHATS = 5
+        const val MAX_FIXES = 5
+        val FILE_NAME_IN_REPORT = Regex("[\\w.@()/-]+\\.\\w{1,10}")
         const val TICK_MS = 900L
         /** About ten minutes. Long answers keep going as long as they grow. */
         const val MAX_TICKS = 670

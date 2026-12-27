@@ -45,6 +45,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "New calm look with light and dark mode. Gemini mode lists your last 5 Gemini chats. New settings screen, voice input and chat search. Code from answers now reaches the ZIP."
+          body: "Say in the chat that your work should go to GitHub. LimeAI asks once, uploads it, waits for the build, lets the AI fix it when it fails, and tells you when the APK is released. Settings are next to your name in the menu."
           files: release-apk/*.apk
           make_latest: true

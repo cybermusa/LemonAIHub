@@ -322,6 +322,15 @@
                     </LinearLayout>
                 </androidx.core.widget.NestedScrollView>
             </FrameLayout>
+            <include
+                android:id="@+id/permissionCard"
+                layout="@layout/card_permission"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="14dp"
+                android:layout_marginTop="6dp"
+                android:layout_marginBottom="14dp"
+                android:visibility="gone"/>
             <LinearLayout
                 android:id="@+id/inputBox"
                 android:layout_width="match_parent"
@@ -821,6 +830,43 @@
                                 android:src="@drawable/ic_right"
                                 android:importantForAccessibility="no"/>
                         </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/rowAlways"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:minHeight="52dp"
+                            android:paddingVertical="8dp"
+                            android:foreground="?attr/selectableItemBackground"
+                            android:visibility="gone"
+                            android:clickable="true"
+                            android:focusable="true">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:layout_weight="1">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Uploads without asking"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/ink"/>
+                                <TextView
+                                    android:id="@+id/tvAlways"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text=""
+                                    android:textSize="13sp"
+                                    android:textColor="@color/muted"/>
+                            </LinearLayout>
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@drawable/ic_right"
+                                android:importantForAccessibility="no"/>
+                        </LinearLayout>
                     </LinearLayout>
                     <TextView
                         android:layout_width="wrap_content"
@@ -1167,21 +1213,6 @@
                     android:background="?attr/selectableItemBackground"
                     android:clickable="true"
                     android:focusable="true"/>
-                <TextView
-                    android:id="@+id/drawerSettings"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Settings"
-                    android:textSize="16sp"
-                    android:textColor="@color/ink"
-                    android:gravity="center_vertical"
-                    android:minHeight="46dp"
-                    android:paddingHorizontal="12dp"
-                    android:drawableStart="@drawable/ic_settings"
-                    android:drawablePadding="14dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"/>
                 <LinearLayout
                     android:id="@+id/geminiSection"
                     android:layout_width="match_parent"
@@ -1244,33 +1275,52 @@
             android:layout_height="1dp"
             android:background="@color/line"/>
         <LinearLayout
-            android:id="@+id/drawerProfile"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingHorizontal="22dp"
-            android:paddingVertical="14dp"
-            android:foreground="?attr/selectableItemBackground"
-            android:clickable="true"
-            android:focusable="true">
-            <TextView
-                android:id="@+id/tvInitial"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:textSize="14sp"
-                android:textColor="@color/on_button"
-                app:fontFamily="@font/geist_medium"
-                android:gravity="center"
-                android:background="@drawable/bg_button_circle"/>
-            <TextView
-                android:id="@+id/drawerName"
-                android:layout_width="wrap_content"
+            android:gravity="center_vertical">
+            <LinearLayout
+                android:id="@+id/drawerProfile"
+                android:layout_width="0dp"
+                android:layout_weight="1"
                 android:layout_height="wrap_content"
-                android:text="Add your name"
-                android:textSize="15sp"
-                android:textColor="@color/ink"
-                android:layout_marginStart="12dp"/>
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="22dp"
+                android:paddingEnd="8dp"
+                android:paddingVertical="14dp"
+                android:foreground="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true">
+                <TextView
+                    android:id="@+id/tvInitial"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:textSize="14sp"
+                    android:textColor="@color/on_button"
+                    app:fontFamily="@font/geist_medium"
+                    android:gravity="center"
+                    android:background="@drawable/bg_button_circle"/>
+                <TextView
+                    android:id="@+id/drawerName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Add your name"
+                    android:textSize="15sp"
+                    android:textColor="@color/ink"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:layout_marginStart="12dp"/>
+            </LinearLayout>
+            <ImageButton
+                android:id="@+id/btnDrawerSettings"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginEnd="12dp"
+                android:src="@drawable/ic_settings"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Settings"
+                android:scaleType="center"/>
         </LinearLayout>
     </LinearLayout>
 </androidx.drawerlayout.widget.DrawerLayout>

@@ -7,16 +7,19 @@ import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object ZipPackager {
 
     /** The full answer, kept next to the files. It is not part of the project itself. */
     const val RESPONSE_FILE = "README_RESPONSE.md"
+    private const val EDIT_SUFFIX = ".edit.txt"
 
     data class PackagedZip(val file: File, val fileCount: Int)
 
@@ -26,9 +29,11 @@ object ZipPackager {
         val extractedFiles = linkedMapOf<String, String>()
         blocks.forEachIndexed { idx, block ->
             if (block.body.isBlank()) return@forEachIndexed
-            val name = block.fileName?.let(::sanitizePath)
+            var name = block.fileName?.let(::sanitizePath)
                 ?: "file_${idx + 1}.${extensionForLanguage(block.lang)}"
-            extractedFiles[name] = block.body
+            // Changes to a file must not look like the file itself.
+            if (ProjectFiles.isEdit(block.body)) name += EDIT_SUFFIX
+            extractedFiles[name] = extractedFiles[name]?.takeIf { name.endsWith(EDIT_SUFFIX) }?.let { "$it\n${block.body}" } ?: block.body
         }
 
         if (extractedFiles.isEmpty()) return null
@@ -48,6 +53,23 @@ object ZipPackager {
         }
 
         return PackagedZip(zipFile, extractedFiles.size)
+    }
+
+    /** The files in a ZIP, ready to upload. */
+    fun readZip(input: InputStream): List<ProjectFiles.Change> {
+        val out = mutableListOf<ProjectFiles.Change>()
+        ZipInputStream(input).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name.replace('\\', '/').trimStart('/')
+                if (entry.isDirectory || name.isBlank() || name == RESPONSE_FILE || name.startsWith("__MACOSX/") ||
+                    name.endsWith(".DS_Store") || name.split('/').any { it == ".." || it == ".git" }
+                ) continue
+                val isEdit = name.endsWith(EDIT_SUFFIX)
+                out += ProjectFiles.Change(name.removeSuffix(EDIT_SUFFIX), zip.readBytes(), fromAi = isEdit)
+            }
+        }
+        return out
     }
 
     /** Copies the ZIP to Downloads/LimeAI. Android 9 and older are not supported. */
@@ -73,7 +95,7 @@ object ZipPackager {
     private fun baseName(title: String): String =
         title.replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), "-").trim('-').take(32).trimEnd('-').ifBlank { "LimeAI" }
 
-    private fun sanitizePath(path: String): String {
+    fun sanitizePath(path: String): String {
         return path.replace('\\', '/')
             .split("/")
             .filter { it.isNotBlank() && it != "." && it != ".." }

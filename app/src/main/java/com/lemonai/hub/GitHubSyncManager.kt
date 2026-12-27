@@ -1,27 +1,19 @@
 package com.lemonai.hub
 
 import android.content.Context
-import android.util.Base64
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.util.zip.ZipInputStream
 
 /**
  * Handles GitHub OAuth Device Flow login (code-based login without manual PAT creation),
- * repository listing, and atomic single-commit ZIP unzip + push using the GitHub Git Trees API.
+ * repository listing and the requests to GitHub. [GitHubPublisher] uploads files.
  */
 object GitHubSyncManager {
 
@@ -31,6 +23,7 @@ object GitHubSyncManager {
     private const val KEY_USERNAME = "username"
     private const val KEY_REPO = "selected_repo"
     private const val KEY_BRANCH = "selected_branch"
+    private const val KEY_ALWAYS = "always_allowed"
 
     data class DeviceCodeResponse(
         val deviceCode: String,
@@ -44,13 +37,6 @@ object GitHubSyncManager {
         val fullName: String,
         val defaultBranch: String,
         val isPrivate: Boolean
-    )
-
-    data class PushResult(
-        val success: Boolean,
-        val message: String,
-        val commitUrl: String = "",
-        val fileCount: Int = 0
     )
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -83,31 +69,20 @@ object GitHubSyncManager {
             .apply()
     }
 
+    /** Repositories that get uploads without asking each time. */
+    fun alwaysAllowed(ctx: Context): Set<String> = prefs(ctx).getStringSet(KEY_ALWAYS, emptySet()).orEmpty().toSet()
+    fun allowAlways(ctx: Context, repo: String) {
+        prefs(ctx).edit().putStringSet(KEY_ALWAYS, alwaysAllowed(ctx) + repo).apply()
+    }
+    fun askAgain(ctx: Context) = prefs(ctx).edit().remove(KEY_ALWAYS).apply()
+
     fun logout(ctx: Context) {
         prefs(ctx).edit()
             .remove(KEY_TOKEN)
             .remove(KEY_USERNAME)
+            .remove(KEY_ALWAYS)
             .apply()
     }
-
-    /** True for requests like "push it to GitHub", in English or Bengali. The caller still asks first. */
-    fun isGitHubPushCommand(prompt: String): Boolean {
-        val lower = prompt.lowercase()
-        if (lower.length > 120 || GITHUB_WORDS.none { it in lower }) return false
-        return PUSH_WORDS.any { it in lower }
-    }
-
-    private val GITHUB_WORDS = listOf("github", "git hub", "\u0997\u09BF\u099F\u09B9\u09BE\u09AC")
-
-    private val PUSH_WORDS = listOf(
-        "push", "upload", "update", "unzip", "deploy", "commit", "sync",
-        "\u0986\u09AA\u09A1\u09C7\u099F", // update
-        "\u0986\u09AA\u09B2\u09CB\u09A1", // upload
-        "\u09AA\u09C1\u09B6", // push
-        "\u0986\u09A8\u099C\u09BF\u09AA", // unzip
-        "\u09AA\u09BE\u09A0\u09BE\u0993", // send
-        "\u09A6\u09BE\u0993" // give, as in "do it for me"
-    )
 
     suspend fun requestDeviceCode(clientId: String): DeviceCodeResponse = withContext(Dispatchers.IO) {
         val form = "client_id=${enc(clientId.trim())}&scope=${enc("repo workflow")}"
@@ -221,188 +196,22 @@ object GitHubSyncManager {
         out
     }
 
-    /**
-     * Unzips the local ZIP archive in memory and pushes all files to GitHub in ONE atomic commit.
-     */
-    suspend fun pushZipToGitHub(
-        ctx: Context,
-        zipFile: File,
-        ownerRepo: String,
-        branch: String,
-        commitMessage: String,
-        onProgress: (String) -> Unit
-    ): PushResult = withContext(Dispatchers.IO) {
-        val token = getToken(ctx)
-        if (token.isBlank()) {
-            return@withContext PushResult(false, "Connect your GitHub account first.")
-        }
-        if (!zipFile.exists()) {
-            return@withContext PushResult(false, "${zipFile.name} is no longer on this phone.")
-        }
-
-        // Each step first checks for Stop, so a stopped push never reaches the branch.
-        suspend fun step(text: String) {
-            currentCoroutineContext().ensureActive()
-            withContext(Dispatchers.Main) { onProgress(text) }
-        }
-
-        try {
-            step("Opening the ZIP")
-            val extractedFiles = extractZipEntries(zipFile)
-            if (extractedFiles.isEmpty()) {
-                return@withContext PushResult(false, "There are no files in the ZIP to push.")
-            }
-
-            val baseApi = "https://api.github.com/repos/$ownerRepo"
-
-            // 1. Get latest commit SHA of target branch
-            step("Checking branch $branch")
-            val (refCode, refBody) = apiRequest("GET", "$baseApi/git/ref/heads/$branch", token)
-            if (refCode !in 200..299) {
-                return@withContext PushResult(
-                    false,
-                    "Could not open $ownerRepo, branch $branch (HTTP $refCode). The repository needs at least one file."
-                )
-            }
-            val latestCommitSha = JSONObject(refBody).getJSONObject("object").getString("sha")
-
-            // 2. Get base tree SHA
-            val (commitCode, commitBody) = apiRequest("GET", "$baseApi/git/commits/$latestCommitSha", token)
-            if (commitCode !in 200..299) {
-                return@withContext PushResult(false, "Could not read the latest commit (HTTP $commitCode).")
-            }
-            val baseTreeSha = JSONObject(commitBody).getJSONObject("tree").getString("sha")
-
-            // 3. Upload each file as a Git Blob
-            val treeItems = JSONArray()
-            val total = extractedFiles.size
-            extractedFiles.forEachIndexed { idx, (relPath, bytes) ->
-                step("Uploading ${idx + 1} of $total: $relPath")
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val blobPayload = JSONObject().apply {
-                    put("content", b64)
-                    put("encoding", "base64")
-                }
-                val (blobCode, blobBody) = apiRequest("POST", "$baseApi/git/blobs", token, blobPayload.toString())
-                if (blobCode !in 200..299) {
-                    return@withContext PushResult(false, "Could not upload $relPath (HTTP $blobCode).")
-                }
-                val blobSha = JSONObject(blobBody).getString("sha")
-                treeItems.put(
-                    JSONObject().apply {
-                        put("path", relPath)
-                        put("mode", "100644")
-                        put("type", "blob")
-                        put("sha", blobSha)
-                    }
-                )
-            }
-
-            // 4. Create new Tree on top of base_tree
-            step("Putting the files together")
-            val treePayload = JSONObject().apply {
-                put("base_tree", baseTreeSha)
-                put("tree", treeItems)
-            }
-            val (treeCode, treeBody) = apiRequest("POST", "$baseApi/git/trees", token, treePayload.toString())
-            if (treeCode !in 200..299) {
-                return@withContext PushResult(false, "GitHub did not accept the files (HTTP $treeCode).")
-            }
-            val newTreeSha = JSONObject(treeBody).getString("sha")
-
-            // 5. Create atomic single commit
-            step("Making the commit")
-            val newCommitPayload = JSONObject().apply {
-                put("message", commitMessage)
-                put("tree", newTreeSha)
-                put("parents", JSONArray().put(latestCommitSha))
-            }
-            val (ncCode, ncBody) = apiRequest("POST", "$baseApi/git/commits", token, newCommitPayload.toString())
-            if (ncCode !in 200..299) {
-                return@withContext PushResult(false, "Could not make the commit (HTTP $ncCode).")
-            }
-            val newCommitSha = JSONObject(ncBody).getString("sha")
-
-            // 6. Fast-forward branch ref to new commit
-            step("Updating branch $branch")
-            val patchPayload = JSONObject().apply {
-                put("sha", newCommitSha)
-                put("force", false)
-            }
-            val (patchCode, _) = apiRequest("PATCH", "$baseApi/git/refs/heads/$branch", token, patchPayload.toString())
-            if (patchCode !in 200..299) {
-                return@withContext PushResult(false, "Could not update branch $branch (HTTP $patchCode).")
-            }
-
-            val commitUrl = "https://github.com/$ownerRepo/commit/$newCommitSha"
-            PushResult(
-                success = true,
-                message = "Pushed ${if (total == 1) "1 file" else "$total files"} to $ownerRepo, branch $branch.",
-                commitUrl = commitUrl,
-                fileCount = total
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            PushResult(false, "Could not push to GitHub: ${e.message ?: "unknown error"}")
-        }
+    class Response(val code: Int, val bytes: ByteArray) {
+        val text: String get() = String(bytes, Charsets.UTF_8)
+        operator fun component1() = code
+        operator fun component2() = text
     }
 
-    private fun extractZipEntries(zipFile: File): List<Pair<String, ByteArray>> {
-        val rawEntries = mutableListOf<Pair<String, ByteArray>>()
-        ZipInputStream(FileInputStream(zipFile)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                val cleanName = entry.name.replace("\\", "/").trimStart('/')
-                if (!entry.isDirectory &&
-                    cleanName.isNotBlank() &&
-                    !cleanName.startsWith("__MACOSX/") &&
-                    !cleanName.endsWith(".DS_Store") &&
-                    !cleanName.contains("..") &&
-                    cleanName != ZipPackager.RESPONSE_FILE
-                ) {
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(8192)
-                    var read: Int
-                    while (zis.read(buf).also { read = it } != -1) {
-                        out.write(buf, 0, read)
-                    }
-                    rawEntries.add(cleanName to out.toByteArray())
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
-        }
-        if (rawEntries.isEmpty()) return emptyList()
-
-        // Strip redundant single wrapper directory (e.g. "MyProject/app/..." -> "app/...")
-        // while keeping standard root folders like "app", "src", ".github" intact.
-        val reservedRoots = setOf("app", "src", ".github", "res", "public", "lib", "components", "gradle")
-        val firstSegments = rawEntries.mapNotNull { (path, _) ->
-            val slash = path.indexOf('/')
-            if (slash > 0) path.substring(0, slash) else null
-        }.toSet()
-
-        val allNested = rawEntries.all { (path, _) -> path.contains('/') }
-        if (allNested && firstSegments.size == 1) {
-            val topDir = firstSegments.first()
-            if (topDir.lowercase() !in reservedRoots) {
-                val prefix = "$topDir/"
-                return rawEntries.map { (path, bytes) -> path.removePrefix(prefix) to bytes }
-            }
-        }
-        return rawEntries
-    }
-
-    private fun apiRequest(
+    fun apiRequest(
         method: String,
         urlStr: String,
         token: String,
-        jsonBody: String? = null
-    ): Pair<Int, String> {
+        jsonBody: String? = null,
+        accept: String = "application/vnd.github+json"
+    ): Response {
         val headers = mutableMapOf(
             "Authorization" to "Bearer $token",
-            "Accept" to "application/vnd.github+json",
+            "Accept" to accept,
             "X-GitHub-Api-Version" to "2022-11-28",
             "User-Agent" to "LimeAI-Android"
         )
@@ -412,36 +221,43 @@ object GitHubSyncManager {
         return httpRequest(method, urlStr, headers, jsonBody)
     }
 
-    private fun httpRequest(
-        method: String,
-        urlStr: String,
-        headers: Map<String, String>,
-        body: String? = null
-    ): Pair<Int, String> {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 20000
-            readTimeout = 30000
-            doInput = true
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-            if (body != null) {
-                doOutput = true
+    /** Sends one request. Tests put their own GitHub here. */
+    internal var transport: (method: String, url: String, headers: Map<String, String>, body: String?) -> Response = ::send
+
+    private fun httpRequest(method: String, urlStr: String, headers: Map<String, String>, body: String? = null): Response =
+        transport(method, urlStr, headers, body)
+
+    private fun send(method: String, urlStr: String, headers: Map<String, String>, body: String?): Response {
+        var url = URL(urlStr)
+        var sent = headers
+        repeat(5) {
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 20000
+                readTimeout = 60000
+                instanceFollowRedirects = false
+                sent.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (body != null) doOutput = true
             }
-        }
-        try {
-            if (body != null) {
-                conn.outputStream.use { os ->
-                    os.write(body.toByteArray(Charsets.UTF_8))
+            try {
+                if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val next = conn.getHeaderField("Location")
+                if (code in setOf(301, 302, 307, 308) && next != null) {
+                    val target = URL(url, next)
+                    // Logs and archives live on other servers, which must not get the token.
+                    if (target.host != url.host) sent = sent - "Authorization"
+                    url = target
+                } else {
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    return Response(code, stream?.use { it.readBytes() } ?: ByteArray(0))
                 }
+            } finally {
+                conn.disconnect()
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return code to text
-        } finally {
-            conn.disconnect()
         }
+        throw IOException("Too many redirects")
     }
 
-    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+    fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 }

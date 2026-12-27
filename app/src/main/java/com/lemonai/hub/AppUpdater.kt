@@ -23,7 +23,8 @@ import java.net.URL
 
 object AppUpdater {
 
-    private const val RELEASES_API = "https://api.github.com/repos/cybermusa/LemonAIHub/releases/latest"
+    const val REPO = "cybermusa/LemonAIHub"
+    private const val RELEASES_API = "https://api.github.com/repos/$REPO/releases/latest"
 
     private data class ReleaseInfo(
         val tagName: String,

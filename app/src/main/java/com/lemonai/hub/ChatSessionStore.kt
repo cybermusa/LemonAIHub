@@ -18,7 +18,12 @@ data class ChatSession(
         "https://gemini.google.com/app",
         "https://claude.ai/new",
         "https://chat.deepseek.com"
-    )
+    ),
+    /** Where files made in this chat go, or blank when they stay on the phone. */
+    var pushRepo: String = "",
+    var pushBranch: String = "",
+    /** The newest commit that the AIs of this chat know about. */
+    var pushSha: String = ""
 )
 
 /** All AIs work together. */
@@ -80,7 +85,10 @@ object ChatSessionStore {
                         mode = obj.optInt("mode", MODE_TEAM),
                         updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                         messages = msgs,
-                        engineUrls = urls
+                        engineUrls = urls,
+                        pushRepo = obj.optString("pushRepo"),
+                        pushBranch = obj.optString("pushBranch"),
+                        pushSha = obj.optString("pushSha")
                     )
                 )
             }
@@ -100,6 +108,9 @@ object ChatSessionStore {
                 obj.put("title", s.title)
                 obj.put("mode", s.mode)
                 obj.put("updatedAt", s.updatedAt)
+                obj.put("pushRepo", s.pushRepo)
+                obj.put("pushBranch", s.pushBranch)
+                obj.put("pushSha", s.pushSha)
 
                 val msgArr = JSONArray()
                 s.messages.forEach { m ->
