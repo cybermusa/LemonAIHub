@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Uses system default phone font automatically (no custom fontFamily set) -->
+    <style name="Theme.LemonAIHub" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/lemon_primary</item>
+        <item name="colorPrimaryVariant">@color/lemon_primary_dark</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorSecondary">@color/lemon_primary_bright</item>
+        <item name="colorOnSecondary">@color/lemon_text_primary</item>
+        <item name="android:colorBackground">@color/lemon_bg</item>
+        <item name="colorSurface">@color/lemon_surface</item>
+        <item name="colorOnSurface">@color/lemon_text_primary</item>
+        <item name="android:statusBarColor">@color/lemon_surface_tint</item>
+        <item name="android:navigationBarColor">@color/lemon_surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
