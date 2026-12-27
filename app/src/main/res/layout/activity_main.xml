@@ -6,16 +6,16 @@
     android:background="@color/lemon_bg"
     android:orientation="vertical">
 
-    <!-- Top Header Bar -->
+    <!-- Vibrant Lemon Green Gradient Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/lemon_surface_tint"
-        android:elevation="2dp"
+        android:background="@drawable/bg_header_lemon_gradient"
+        android:elevation="4dp"
         android:orientation="vertical"
         android:paddingHorizontal="12dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="10dp">
+        android:paddingTop="10dp"
+        android:paddingBottom="12dp">
 
         <!-- App Title and Quick Controls -->
         <LinearLayout
@@ -31,19 +31,19 @@
                 android:layout_weight="1"
                 android:text="@string/app_name"
                 android:textColor="@color/lemon_text_primary"
-                android:textSize="18sp"
+                android:textSize="20sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvLiveBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_tab_active"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_live_badge"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="4dp"
-                android:text="4 Live"
-                android:textColor="@color/lemon_text_primary"
+                android:text="0/4 Live"
+                android:textColor="@color/lemon_accent"
                 android:textSize="11sp"
                 android:textStyle="bold" />
 
@@ -77,7 +77,7 @@
             android:id="@+id/tabContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="8dp"
             android:orientation="horizontal"
             android:weightSum="4">
 
@@ -138,7 +138,7 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="Claude"
-                    android:textColor="@color/lemon_text_secondary"
+                    android:textColor="@color/lemon_text_primary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -169,7 +169,7 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="Gemini"
-                    android:textColor="@color/lemon_text_secondary"
+                    android:textColor="@color/lemon_text_primary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -200,7 +200,7 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="DeepSeek"
-                    android:textColor="@color/lemon_text_secondary"
+                    android:textColor="@color/lemon_text_primary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -215,7 +215,7 @@
         android:layout_height="3dp"
         android:indeterminate="false"
         android:max="100"
-        android:progressTint="@color/lemon_primary"
+        android:progressTint="@color/lemon_primary_dark"
         android:visibility="gone" />
 
     <!-- Middle Container holding ALL 4 WebViews live simultaneously -->
@@ -230,7 +230,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/lemon_surface"
+        android:background="@drawable/bg_bottom_bar"
         android:elevation="8dp"
         android:orientation="vertical"
         android:paddingHorizontal="10dp"
@@ -270,7 +270,7 @@
                 android:textColor="@color/lemon_text_primary"
                 android:textSize="12sp"
                 app:thumbTint="@color/lemon_primary_dark"
-                app:trackTint="@color/lemon_tab_active" />
+                app:trackTint="@color/lemon_header_start" />
 
             <TextView
                 android:id="@+id/tvTargetStatus"

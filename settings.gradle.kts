@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "LemonAIHub"
+rootProject.name = "LimeAI"
 include(":app")

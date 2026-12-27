@@ -49,10 +49,8 @@ class MainActivity : AppCompatActivity() {
     private val isPageReady = BooleanArray(4) { false }
     private var activeTabIndex = 0
 
-    // Native WebView file chooser callback (supports video, photo, ZIP, PDF, anything)
     private var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
 
-    // Staged files from the unified bottom bar to broadcast to all 4 AIs
     private data class StagedAttachment(
         val uri: Uri,
         val name: String,
@@ -64,7 +62,6 @@ class MainActivity : AppCompatActivity() {
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var dispatchJob: Job? = null
 
-    // Clean Chrome Mobile User-Agent (removes "; wv" so official AI sites run smoothly)
     private val cleanMobileUserAgent =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
 
@@ -116,11 +113,6 @@ class MainActivity : AppCompatActivity() {
         cookieManager.setAcceptCookie(true)
     }
 
-    /**
-     * Instantiates and loads all 4 official AI websites simultaneously in RAM.
-     * Inactive tabs remain View.INVISIBLE (not GONE) so JS timers and streaming
-     * responses keep running in the background without pausing.
-     */
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupAllFourWebViewsSimultaneously() {
         binding.webViewContainer.removeAllViews()
@@ -375,7 +367,6 @@ class MainActivity : AppCompatActivity() {
                         }
                         wv.evaluateJavascript(JsInjectionEngine.buildCommitFilesJs(fileIds), null)
                     }
-                    // Give web apps a moment to process uploaded file previews
                     delay(650)
                 }
             }
@@ -396,7 +387,6 @@ class MainActivity : AppCompatActivity() {
 
         for (i in 0 until 4) {
             val isSelected = i == index
-            // Keep inactive WebViews INVISIBLE (not GONE) so all 4 remain live in RAM
             webViews[i]?.visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
             if (isSelected) {
                 webViews[i]?.bringToFront()

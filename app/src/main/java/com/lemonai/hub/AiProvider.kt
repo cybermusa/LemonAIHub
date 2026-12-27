@@ -9,7 +9,7 @@ data class AiProvider(
 )
 
 object AiProviderStore {
-    private const val PREFS_NAME = "lemon_ai_hub_prefs"
+    private const val PREFS_NAME = "lime_ai_prefs"
 
     val defaultProviders = listOf(
         AiProvider(0, "ChatGPT", "https://chatgpt.com"),

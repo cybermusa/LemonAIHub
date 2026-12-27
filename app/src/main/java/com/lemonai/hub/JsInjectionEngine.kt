@@ -4,10 +4,6 @@ import org.json.JSONObject
 
 object JsInjectionEngine {
 
-    /**
-     * Step 1: Initialize chunk buffer in WebView for binary file injection
-     * Supports images, videos, ZIP archives, PDFs, and any file type.
-     */
     fun buildInitFileTransferJs(fileId: String, fileName: String, mimeType: String): String {
         val idJson = JSONObject.quote(fileId)
         val nameJson = JSONObject.quote(fileName)
@@ -24,9 +20,6 @@ object JsInjectionEngine {
         """.trimIndent()
     }
 
-    /**
-     * Step 2: Append Base64 chunk into WebView memory without hitting IPC limits.
-     */
     fun buildAppendChunkJs(fileId: String, base64Chunk: String): String {
         val idJson = JSONObject.quote(fileId)
         val chunkJson = JSONObject.quote(base64Chunk)
@@ -39,10 +32,6 @@ object JsInjectionEngine {
         """.trimIndent()
     }
 
-    /**
-     * Step 3: Reassemble all staged files into File objects and inject into the
-     * site's <input type="file"> or drag-and-drop / paste target.
-     */
     fun buildCommitFilesJs(fileIds: List<String>): String {
         val idsArray = fileIds.joinToString(",") { JSONObject.quote(it) }
         return """
@@ -72,7 +61,6 @@ object JsInjectionEngine {
 
                     if (dt.files.length === 0) return 'NO_FILES';
 
-                    // Strategy A: Find any file input on the page
                     const fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
                     let attached = false;
                     for (const input of fileInputs) {
@@ -85,7 +73,6 @@ object JsInjectionEngine {
                         } catch (e) {}
                     }
 
-                    // Strategy B: Fallback to Drag-and-Drop / Paste on the composer
                     if (!attached) {
                         const target = document.querySelector(
                             '#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea div[contenteditable="true"], textarea, div[contenteditable="true"]'
@@ -114,10 +101,6 @@ object JsInjectionEngine {
         """.trimIndent()
     }
 
-    /**
-     * Inject prompt text into ChatGPT, Claude, Gemini, DeepSeek, or any generic AI web UI,
-     * then click the Send button automatically.
-     */
     fun buildSendPromptJs(promptText: String): String {
         val textJson = JSONObject.quote(promptText)
         return """
@@ -204,13 +187,11 @@ object JsInjectionEngine {
                     }
                 }
 
-                // Wait briefly for framework state to enable the Send button
                 setTimeout(function() {
                     const sendBtn = findSendButton();
                     if (sendBtn) {
                         sendBtn.click();
                     } else {
-                        // Fallback: press Enter key
                         const enterDown = new KeyboardEvent('keydown', {
                             key: 'Enter',
                             code: 'Enter',

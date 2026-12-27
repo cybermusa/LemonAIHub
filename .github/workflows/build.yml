@@ -1,9 +1,12 @@
-name: Build LemonAIHub APK
+name: Build and Release LimeAI APK
 
 on:
   push:
     branches: [ "main", "master" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -26,8 +29,22 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
+      - name: Prepare Release APK
+        run: |
+          mkdir -p release-apk
+          cp app/build/outputs/apk/debug/app-debug.apk "release-apk/LimeAI-v1.1.${{ github.run_number }}.apk"
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LemonAIHub-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: LimeAI-APK
+          path: release-apk/*.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.${{ github.run_number }}
+          name: LimeAI v1.1.${{ github.run_number }}
+          body: "LimeAI Android APK (4 simultaneous live AI WebViews, Lemon Green theme, full media and ZIP upload support)."
+          files: release-apk/*.apk
+          make_latest: true

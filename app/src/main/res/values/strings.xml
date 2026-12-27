@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Lemon AI Hub</string>
-    <string name="prompt_hint">Write a prompt for all 4 AIs...</string>
+    <string name="app_name">LimeAI</string>
+    <string name="prompt_hint">Ask all 4 AIs at once...</string>
     <string name="send_to_all">All 4 Live</string>
     <string name="attach_files">Attach photo, video, ZIP, or file</string>
     <string name="send_prompt">Send</string>
