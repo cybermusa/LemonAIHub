@@ -442,19 +442,134 @@ object JsOrchestratorEngine {
     }
 
     /**
-     * Lists the newest chats from Gemini's own sidebar. On phones the sidebar is only in the
-     * page while it is open, so the first call may open it and answer "OPENING"; call again.
+     * Runs one of the Gemini page's own data requests, with the session of the open page, and
+     * returns at once. Call it again until "state" is no longer RUNNING. The page's menus are
+     * not involved, so this keeps working when Google moves buttons around.
+     */
+    private const val GEMINI_REQUEST_JS = """
+        const wiz = window.WIZ_global_data || {};
+        const jobs = window.__limeJobs = window.__limeJobs || {};
+        // Every answer line that starts with "[" is JSON. The data sits in it as a JSON string.
+        const payloads = (text, id) => {
+            const found = [];
+            for (const line of text.split('\n')) {
+                if (!line.trim().startsWith('[')) continue;
+                try {
+                    for (const part of JSON.parse(line)) {
+                        if (part[0] === 'wrb.fr' && part[1] === id && typeof part[2] === 'string') found.push(JSON.parse(part[2]));
+                    }
+                } catch (e) {}
+            }
+            return found;
+        };
+        const ask = (id, args) => new Promise((resolve, reject) => {
+            const account = (location.pathname.match(/^\/u\/\d+(?=\/)/) || [''])[0];
+            const query = new URLSearchParams({
+                'rpcids': id, 'source-path': account + '/app', 'bl': wiz.cfb2h || '', 'f.sid': wiz.FdrFJe || '',
+                'hl': (document.documentElement.lang || 'en').split('-')[0],
+                '_reqid': String(100000 + Math.floor(Math.random() * 800000)), 'rt': 'c'
+            });
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', account + '/_/BardChatUi/data/batchexecute?' + query);
+            xhr.timeout = 15000;
+            xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded;charset=UTF-8');
+            xhr.setRequestHeader('X-Same-Domain', '1');
+            xhr.onload = () => {
+                if (xhr.status !== 200) return reject(new Error('H' + xhr.status));
+                const data = payloads(xhr.responseText, id);
+                // Google sends an error number in place of the data, for example 7 for "not allowed".
+                data.length ? resolve(data) : reject(new Error('E' + ((xhr.responseText.match(/null,null,null,\[(\d+)/) || [])[1] || 0)));
+            };
+            xhr.onerror = () => reject(new Error('NET'));
+            xhr.ontimeout = () => reject(new Error('TIME'));
+            xhr.send(new URLSearchParams({
+                'f.req': JSON.stringify([[[id, JSON.stringify(args), null, 'generic']]]), 'at': wiz.SNlM0e
+            }).toString());
+        });
+        const runJob = (key, work) => {
+            if (location.hostname !== 'gemini.google.com' || !window.WIZ_global_data) return JSON.stringify({ state: 'LOADING' });
+            if (!wiz.SNlM0e) return JSON.stringify({ state: 'SIGNED_OUT' });
+            const job = jobs[key];
+            if (job && job.done) { delete jobs[key]; return JSON.stringify(job.done); }
+            if (!job) {
+                const mine = jobs[key] = {};
+                work().then(r => { mine.done = r; }, e => { mine.done = { state: 'FAILED', code: String(e.message || e).slice(0, 40) }; });
+            }
+            return JSON.stringify({ state: 'RUNNING' });
+        };
+    """
+
+    /** Newest chats of the Gemini account. "chats" holds {id, title, url} when "state" is OK. */
+    fun buildRequestGeminiChatsJs(limit: Int): String = """
+        (function() {
+            $GEMINI_REQUEST_JS
+            return runJob('list', async () => {
+                // Pinned and other chats are two lists. Pinned ones may be missing without harm.
+                const other = await ask('MaZiqc', [20, null, [0, null, 1]]);
+                const pinned = await ask('MaZiqc', [20, null, [1, null, 1]]).catch(() => []);
+                const chats = new Map();
+                for (const data of [...other, ...pinned]) {
+                    for (const c of (Array.isArray(data[2]) ? data[2] : [])) {
+                        const id = String(c[0] || '').replace(/^c_/, '');
+                        if (!/^[0-9a-z]{8,}/i.test(id)) continue;
+                        chats.set(id, { id: id, title: String(c[1] || 'Untitled chat'), time: Number((c[5] || [])[0]) || 0,
+                            url: location.origin + (location.pathname.match(/^\/u\/\d+(?=\/)/) || [''])[0] + '/app/' + id });
+                    }
+                }
+                const newest = [...chats.values()].sort((a, b) => b.time - a.time).slice(0, $limit);
+                return { state: newest.length ? 'OK' : 'NONE', chats: newest };
+            });
+        })();
+    """.trimIndent()
+
+    /** The messages of one Gemini chat, oldest first, as {user, text}. */
+    fun buildRequestGeminiHistoryJs(chatId: String): String = """
+        (function() {
+            $GEMINI_REQUEST_JS
+            const chat = ${JSONObject.quote(chatId)};
+            return runJob('chat ' + chat, async () => {
+                const data = await ask('hNvQHb', ['c_' + chat, 30, null, 1, [1], [4], null, 1]);
+                const out = [];
+                const turns = (data.find(d => Array.isArray(d[0])) || [[]])[0];
+                for (const turn of turns.slice().reverse()) {
+                    const user = turn[2] && turn[2][0] && turn[2][0][0];
+                    const answer = turn[3] && turn[3][0] && turn[3][0][0] && turn[3][0][0][1] && turn[3][0][0][1][0];
+                    if (typeof user === 'string' && user.trim()) out.push({ user: true, text: user.trim() });
+                    if (typeof answer === 'string' && answer.trim()) {
+                        // Pictures are only placeholders in this text.
+                        const text = answer.replace(/https?:\/\/googleusercontent\.com\/\w+\/\d+/g, '').trim();
+                        out.push({ user: false, text: text || 'This answer has only pictures. Open Gemini under AI accounts to see it.' });
+                    }
+                }
+                return { state: out.length ? 'OK' : 'NONE', messages: out };
+            });
+        })();
+    """.trimIndent()
+
+    /**
+     * The second way to list chats: read the page's side menu. Opens the menu, and the
+     * "Chats" part in it, when they are closed.
      */
     fun buildListGeminiChatsJs(limit: Int): String = """
         (function() {
             try {
+                const nav = window.__limeNav = window.__limeNav || { opened: false, calls: 0 };
+                const press = selectors => {
+                    for (const sel of selectors) {
+                        const b = document.querySelector(sel);
+                        if (b) { b.click(); return true; }
+                    }
+                    return false;
+                };
                 const seen = new Set();
                 const chats = [];
-                const nodes = document.querySelectorAll('[data-test-id="conversation"], a[href*="/app/"]');
+                const nodes = document.querySelectorAll(
+                    '[data-test-id="conversation"], conversations-list a[href*="/app/"], bard-sidenav a[href*="/app/"], a[href*="/app/"]'
+                );
                 for (const n of nodes) {
                     const link = n.matches('a[href]') ? n : (n.querySelector('a[href*="/app/"]') || n.closest('a[href*="/app/"]'));
                     const href = link ? link.href : '';
-                    let id = (href.match(/\/app\/([0-9a-f]{8,})/) || [])[1] || '';
+                    let id = (href.match(/\/app\/(?:c_)?([0-9a-f]{8,})/) || [])[1] || '';
                     if (!id) id = ((n.getAttribute('jslog') || '').match(/c_([0-9a-f]{8,})/) || [])[1] || '';
                     if (!id || seen.has(id)) continue;
                     const titleEl = n.querySelector('.conversation-title') || n;
@@ -465,26 +580,28 @@ object JsOrchestratorEngine {
                     if (chats.length >= $limit) break;
                 }
                 if (chats.length > 0) {
-                    if (window.__limeOpenedNav) {
-                        window.__limeOpenedNav = false;
-                        const b = document.querySelector('[data-test-id="side-nav-menu-button"]');
-                        if (b) b.click();
+                    if (nav.opened) {
+                        nav.opened = false;
+                        press(['bard-sidenav .close-sidenav-button button', 'bard-sidenav .close-sidenav-button', '[data-test-id="side-nav-menu-button"]', 'side-nav-sparkle-button > button']);
                     }
+                    nav.calls = 0;
                     return JSON.stringify({ state: 'OK', chats: chats });
                 }
-                if (!window.__limeOpenedNav) {
-                    const menu = document.querySelector(
-                        '[data-test-id="side-nav-menu-button"], button[aria-label="Main menu"], button[aria-label*="menu" i]'
-                    );
-                    if (menu) {
-                        window.__limeOpenedNav = true;
-                        menu.click();
-                        return JSON.stringify({ state: 'OPENING', chats: [] });
-                    }
+                if (press([
+                    '[data-test-id="chats-expandable-section"] button[aria-expanded="false"]',
+                    'button[aria-controls="sidenav-section-content-chats"][aria-expanded="false"]'
+                ])) return JSON.stringify({ state: 'OPENING', chats: [] });
+                // The menu needs a moment to slide in, so press again only after a few calls.
+                if (nav.calls++ % 5 === 0 && press([
+                    '[data-test-id="side-nav-menu-button"]', 'side-nav-sparkle-button > button', 'side-nav-menu-button button',
+                    'button[aria-label="Main menu"]', 'button[aria-label*="menu" i]'
+                ])) {
+                    nav.opened = true;
+                    return JSON.stringify({ state: 'OPENING', chats: [] });
                 }
-                return JSON.stringify({ state: 'EMPTY', chats: [] });
+                return JSON.stringify({ state: nav.opened ? 'EMPTY' : 'NOMENU', chats: [] });
             } catch (e) {
-                return JSON.stringify({ state: 'EMPTY', chats: [] });
+                return JSON.stringify({ state: 'ERROR', chats: [] });
             }
         })();
     """.trimIndent()

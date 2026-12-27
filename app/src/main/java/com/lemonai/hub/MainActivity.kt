@@ -341,6 +341,8 @@ class MainActivity : AppCompatActivity() {
                 view.evaluateJavascript(JsOrchestratorEngine.buildSelectGeminiModelJs(settings.geminiModel), null)
             }
             checkEngine(i, 1500)
+            // Fetched early, so the list is ready when the side menu opens.
+            if (i == EngineConfigStore.IDX_GEMINI) refreshGeminiChats(force = false)
             CookieManager.getInstance().flush()
         }
 
@@ -499,7 +501,10 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- top bar and mode
 
     private fun setupTopBar() {
-        binding.btnDrawer.setOnClickListener { binding.drawerLayout.openDrawer(GravityCompat.START) }
+        binding.btnDrawer.setOnClickListener {
+            binding.drawerLayout.openDrawer(GravityCompat.START)
+            refreshGeminiChats(force = false)
+        }
         binding.btnNewChat.setOnClickListener { if (!busy()) startNewChat() }
         binding.btnMode.setOnClickListener { showModeSheet() }
     }
@@ -1306,41 +1311,61 @@ class MainActivity : AppCompatActivity() {
             renderHistory()
             var found: List<GeminiChat>? = null
             var signIn = false
-            for (attempt in 0 until 12) {
+            // Shown with the error, so that a screenshot tells which way failed.
+            var requestCode = "LOADING"
+            var menuCode = ""
+            for (attempt in 0 until 30) {
                 // Never open the page's menu while a message is being typed into it.
                 if (isRunning) break
                 val wv = webViews[EngineConfigStore.IDX_GEMINI]
-                if (wv != null && wv.progress == 100 && Uri.parse(wv.url.orEmpty()).host == "gemini.google.com") {
-                    val d = diagnoseEngine(EngineConfigStore.IDX_GEMINI)
-                    signIn = d.needsLogin || d.guest
-                    if (signIn) break
-                    val o = evalJson(wv, JsOrchestratorEngine.buildListGeminiChatsJs(GEMINI_CHATS))
-                    if (o?.optString("state") == "OK") {
-                        val arr = o.getJSONArray("chats")
-                        found = (0 until arr.length()).map {
-                            val c = arr.getJSONObject(it)
-                            GeminiChat(c.getString("id"), c.getString("title"), c.getString("url"))
-                        }
+                if (wv == null) {
+                    delay(1000)
+                    continue
+                }
+                if (requestCode in listOf("LOADING", "RUNNING")) {
+                    val o = evalJson(wv, JsOrchestratorEngine.buildRequestGeminiChatsJs(GEMINI_CHATS))
+                    requestCode = o?.optString("state").orEmpty().ifEmpty { "LOADING" }
+                    if (requestCode == "FAILED") requestCode = o?.optString("code").orEmpty()
+                    if (requestCode == "OK" || requestCode == "NONE") {
+                        found = parseGeminiChats(o)
                         break
                     }
-                } else if (engineStates[EngineConfigStore.IDX_GEMINI] == EngineState.SIGN_IN) {
+                    signIn = requestCode == "SIGNED_OUT"
+                    if (signIn) break
+                } else {
+                    val o = evalJson(wv, JsOrchestratorEngine.buildListGeminiChatsJs(GEMINI_CHATS))
+                    menuCode = o?.optString("state").orEmpty()
+                    if (menuCode == "OK") {
+                        found = parseGeminiChats(o)
+                        break
+                    }
+                }
+                if (attempt > 3 && engineStates[EngineConfigStore.IDX_GEMINI] == EngineState.SIGN_IN) {
                     signIn = true
                     break
                 }
-                delay(1000)
+                delay(700)
             }
             if (found != null) {
                 settings.recentGeminiChats = found
                 geminiListLoadedAt = System.currentTimeMillis()
             }
             geminiListNote = when {
-                found != null -> ""
+                found != null -> if (found.isEmpty()) "No chats in your Gemini account yet" else ""
                 signIn -> "Sign in to Gemini under AI accounts to see your chats"
                 isRunning -> ""
-                else -> "Could not read your Gemini chats. Tap Refresh to try again."
+                else -> "Could not read your Gemini chats. Tap Refresh to try again. (${"$requestCode $menuCode".trim()})"
             }
             if (signIn) settings.recentGeminiChats = emptyList()
             renderHistory()
+        }
+    }
+
+    private fun parseGeminiChats(o: JSONObject?): List<GeminiChat> {
+        val arr = o?.optJSONArray("chats") ?: return emptyList()
+        return (0 until arr.length()).map {
+            val c = arr.getJSONObject(it)
+            GeminiChat(c.getString("id"), c.getString("title"), c.getString("url"))
         }
     }
 
@@ -1381,31 +1406,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun readGeminiHistory(id: String): List<ChatMessage> {
+        var requestFailed = false
         var last = -1
         var stable = 0
-        repeat(30) {
-            delay(800)
+        repeat(40) {
+            delay(700)
             val wv = webViews[EngineConfigStore.IDX_GEMINI] ?: return@repeat
+            if (!requestFailed) {
+                val o = evalJson(wv, JsOrchestratorEngine.buildRequestGeminiHistoryJs(id))
+                when (o?.optString("state")) {
+                    "OK" -> return parseGeminiMessages(o)
+                    "FAILED", "NONE", "SIGNED_OUT" -> requestFailed = true
+                }
+                return@repeat
+            }
+            // The second way: read what the page itself shows, once it stops growing.
             val o = evalJson(wv, JsOrchestratorEngine.buildReadGeminiHistoryJs()) ?: return@repeat
             if (!o.optString("url").contains(id)) return@repeat
-            val arr = o.getJSONArray("messages")
-            if (arr.length() == 0) return@repeat
-            val size = arr.toString().length
+            val size = o.getJSONArray("messages").toString().length
+            if (o.getJSONArray("messages").length() == 0) return@repeat
             stable = if (size == last) stable + 1 else 0
             last = size
-            if (stable < 2) return@repeat
-            return (0 until arr.length()).map {
-                val m = arr.getJSONObject(it)
-                val user = m.getBoolean("user")
-                ChatMessage(
-                    isUser = user,
-                    senderLabel = if (user) "You" else "Answer",
-                    text = m.getString("text"),
-                    summary = if (user) "" else "Gemini"
-                )
-            }
+            if (stable >= 2) return parseGeminiMessages(o)
         }
         return emptyList()
+    }
+
+    private fun parseGeminiMessages(o: JSONObject): List<ChatMessage> {
+        val arr = o.getJSONArray("messages")
+        return (0 until arr.length()).map {
+            val m = arr.getJSONObject(it)
+            val user = m.getBoolean("user")
+            ChatMessage(
+                isUser = user,
+                senderLabel = if (user) "You" else "Answer",
+                text = m.getString("text"),
+                summary = if (user) "" else "Gemini"
+            )
+        }
     }
 
     // ---------------------------------------------------------------- settings
