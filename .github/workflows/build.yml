@@ -9,6 +9,7 @@ on:
       - "gradle/**"
       - "*.gradle.kts"
       - "gradle.properties"
+      - "signing/**"
       - ".github/workflows/**"
   workflow_dispatch:
 
@@ -36,10 +37,12 @@ jobs:
       - name: Build Signed APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Prepare Release APK
+      - name: Sign with the private key
+        env:
+          LIMEAI_SIGNING: ${{ secrets.LIMEAI_SIGNING }}
         run: |
           mkdir -p release-apk
-          cp app/build/outputs/apk/debug/app-debug.apk "release-apk/LimeAI-v3.0.${{ github.run_number }}.apk"
+          signing/sign.sh app/build/outputs/apk/debug/app-debug.apk "release-apk/LimeAI-v3.0.${{ github.run_number }}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
