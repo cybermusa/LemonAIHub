@@ -463,6 +463,7 @@ class MainActivity : AppCompatActivity() {
     private fun showEngineLayer(index: Int, app: String? = null) {
         engineLayerOpen = true
         appOpen = app != null
+        binding.openingCover.isVisible = false
         binding.engineTabs.isVisible = app == null
         binding.tvEngineTitle.text = if (app == null) "AI accounts" else app.ifEmpty { "App by ${engines[index].name}" }
         selectEngineTab(index)
@@ -2702,32 +2703,43 @@ class MainActivity : AppCompatActivity() {
 
     /** Shows what the AI does on its own computer. This also works while it is still busy there. */
     private fun openBrowser(engine: Int, view: MarkdownText.Browser) {
-        val page = frontPage(engine)
         val address = view.url.takeIf { it.startsWith("https://") || it.startsWith("http://") }.orEmpty()
-        val name = view.title.ifEmpty { "${engines[engine].name}'s browser" }
+        openOnPage(engine, view.title.ifEmpty { "${engines[engine].name}'s browser" }, address) { JsOrchestratorEngine.buildSeeBrowserJs(view.title, address, it) }
+    }
+
+    /**
+     * Presses a button on the page of the AI for the user. The page stays covered until the thing is
+     * open, so nobody has to look for it in the chat there. [address] is used when there is no such button.
+     */
+    private fun openOnPage(engine: Int, name: String, address: String, script: (loose: Boolean) -> String) {
+        val page = frontPage(engine)
         showChatOn(page)
         showEngineLayer(engine, name)
+        binding.tvOpening.text = getString(R.string.opening, name.ifEmpty { "it" })
+        binding.openingCover.animate().cancel()
+        binding.openingCover.alpha = 1f
+        binding.openingCover.isVisible = true
         val session = currentSession
         fun here() = currentSession === session && appOpen && activeEngine == engine && front[engine] === page
         fun instead(url: String) {
             showChatLayer()
-            openPage(url, view.title)
+            openPage(url, name)
         }
         mainScope.launch {
             // An address that the page has no button for opens by itself.
             for (tick in 0 until if (address.isEmpty()) 45 else 20) {
                 val wv = page.web
                 if (!here()) return@launch
-                val o = if (wv == null) null else evalJson(wv, JsOrchestratorEngine.buildSeeBrowserJs(view.title, address))
+                val o = if (wv == null) null else evalJson(wv, script(tick > 12))
                 when (o?.optString("state")) {
                     "URL" -> return@launch instead(o.optString("url"))
                     "OK" -> {
-                        page.viewFrom = wv?.url.orEmpty()
-                        repeat(6) {
-                            delay(700)
-                            if (!here() || page.web !== wv) return@launch
-                            val url = evalJson(wv!!, "JSON.stringify({ url: window.__limeWindow || '' })")?.optString("url").orEmpty()
-                            if (url.startsWith("http")) return@launch instead(url)
+                        // The page has to go back to the chat afterwards.
+                        if (page.run == null) page.detour = true else page.viewFrom = wv?.url.orEmpty()
+                        when (val url = pressed(wv as AwakeWebView, ::here)) {
+                            null -> Unit
+                            "" -> VideoCard.fade(binding.openingCover, false)
+                            else -> instead(url)
                         }
                         return@launch
                     }
@@ -2735,8 +2747,32 @@ class MainActivity : AppCompatActivity() {
                 delay(700)
             }
             if (!here()) return@launch
-            if (address.isNotEmpty()) instead(address) else toast("Look for it on this page and tap Open browser")
+            if (address.isNotEmpty()) return@launch instead(address)
+            VideoCard.fade(binding.openingCover, false)
+            toast("Look for it on this page and tap it there")
         }
+    }
+
+    /** Waits until the pressed button has opened something. Returns the address if it is a page of its own, or null when the user left. */
+    private suspend fun pressed(wv: AwakeWebView, here: () -> Boolean): String? {
+        for (tick in 0 until 10) {
+            delay(400)
+            if (!here()) return null
+            val o = evalJson(wv, JsOrchestratorEngine.PRESSED_JS)
+            when (o?.optString("state")) {
+                "URL" -> return o.optString("url")
+                "OPEN" -> {
+                    // The new window comes in with a movement, and may still get an address.
+                    delay(500)
+                    if (!here()) return null
+                    return evalJson(wv, JsOrchestratorEngine.PRESSED_JS)?.takeIf { it.optString("state") == "URL" }?.optString("url").orEmpty()
+                }
+                // Some buttons only listen to a real finger.
+                "SAME" -> if (tick == 2 && o.optDouble("x", -1.0) > 0) wv.tapAt(o.optDouble("x"), o.optDouble("y"))
+            }
+        }
+        toast("Tap it here to open it")
+        return ""
     }
 
     /** The page shows its chat again. The AI goes on with its work. */
@@ -2784,27 +2820,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Opens the app or document [title] that [engine] made in the open chat. It runs on the AI's own page. */
     private fun openApp(engine: Int, title: String) {
-        val page = frontPage(engine)
-        if (page.run != null) {
-            toast("Open it when this answer is done")
-            return
-        }
-        showChatOn(page)
-        showEngineLayer(engine, title)
-        val session = currentSession
-        mainScope.launch {
-            for (tick in 0 until 45) {
-                val wv = page.web
-                if (currentSession !== session || !appOpen || page.run != null) return@launch
-                if (wv != null && evalJson(wv, JsOrchestratorEngine.buildOpenAppJs(title))?.optString("state") == "OK") {
-                    // The page has to go back to the chat afterwards.
-                    page.detour = true
-                    return@launch
-                }
-                delay(700)
-            }
-            if (appOpen) toast("Look for it on this page and tap Open")
-        }
+        if (frontPage(engine).run != null) toast("Open it when this answer is done")
+        else openOnPage(engine, title, "") { JsOrchestratorEngine.buildOpenAppJs(title, it) }
     }
 
     private fun startNewChat(project: Project? = null) {

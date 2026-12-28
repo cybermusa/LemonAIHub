@@ -882,36 +882,45 @@ object JsOrchestratorEngine {
 
     /**
      * Presses the button that shows the browser of the AI's own computer. "state" is OK, NONE, or
-     * URL when it is a page of its own. Later the page may still set `__limeWindow`.
+     * URL when it is a page of its own. [PRESSED_JS] tells later what became of it. An [isLoose]
+     * search also takes a card that is only like it, and looks further up in the chat.
      */
-    fun buildSeeBrowserJs(title: String, url: String): String {
+    fun buildSeeBrowserJs(title: String, url: String, isLoose: Boolean = false): String {
         val titleJson = JSONObject.quote(title)
         val urlJson = JSONObject.quote(url)
         return """
             (function() {
                 // The page before it still stands for a moment when another one loads.
                 if (window.__limeOld) return JSON.stringify({ state: 'NONE' });
-                const title = $titleJson, address = $urlJson;
+                const title = $titleJson, address = $urlJson, loose = $isLoose;
                 const flat = t => (t || '').replace(/\s+/g, ' ').trim();
                 const seen = e => { const r = e.getBoundingClientRect(); return r.width > 8 && r.height > 8 && getComputedStyle(e).visibility !== 'hidden'; };
                 const SEE = /^(?:open|view|watch|show|see)(?: (?:the|its|live|my|muse['’]?s|agent['’]?s))* (?:browser|computer|screen|live view|desktop)(?: live)?$|^watch live$|^(?:take (?:over|control)|control)(?: of)?(?: the)? (?:browser|computer)$|^take (?:over|control)$/i;
                 const said = b => [flat(b.innerText), flat(b.getAttribute('aria-label'))];
                 const all = Array.from(document.querySelectorAll('button,[role="button"],a')).filter(b => seen(b) && !b.closest('nav,aside,header,pre,code-block'));
-                const near = b => { for (let e = b, i = 0; e && i < 7; e = e.parentElement, i++) { const t = flat(e.textContent); if (title && t.includes(title)) return i; if (t.length > 400) break; } return -1; };
+                const bare = t => (t || '').replace(/\s+/g, '');
+                // The card shows its name and what it is in two lines, and here both are one text. So spaces do not count.
+                const near = b => { for (let e = b, i = 0; e && i < 7; e = e.parentElement, i++) { const t = bare(e.textContent); if (title && t.includes(bare(title))) return i; if (t.length > 400) break; } return -1; };
                 // To watch comes before to take over. The newest one wins.
                 const rank = b => said(b).some(t => /^(?:take|control)/i.test(t)) ? 1 : 0;
                 let list = all.filter(b => said(b).some(t => SEE.test(t)));
                 if (title && list.some(b => near(b) >= 0)) list = list.filter(b => near(b) >= 0);
                 let best = list.reverse().sort((a, b) => rank(a) - rank(b))[0];
                 if (!best && address) best = all.filter(b => b.href === address || said(b).some(t => t.includes(address.replace(/^https?:\/\//, '')))).pop();
-                if (!best) return JSON.stringify({ state: 'NONE' });
+                if (!best) {
+                    // Long chats only keep the messages near the screen on the page. This goes up bit by bit.
+                    if (loose) {
+                        const tall = Array.from(document.querySelectorAll('main,div,section')).filter(e => e.scrollHeight > e.clientHeight + 40 && e.clientHeight > 200 && /auto|scroll/.test(getComputedStyle(e).overflowY)).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0] || document.scrollingElement;
+                        if (tall) tall.scrollTop -= tall.clientHeight * 0.8;
+                    }
+                    return JSON.stringify({ state: 'NONE' });
+                }
                 const link = best.closest('a');
                 if (link && /^https?:/.test(link.href) && !/#$/.test(link.getAttribute('href'))) return JSON.stringify({ state: 'URL', url: link.href });
                 // A second window would take the place of the chat. The app opens it by itself.
-                if (!window.__limeOpen) {
-                    window.__limeOpen = window.open;
-                    setTimeout(() => { window.open = window.__limeOpen; window.__limeOpen = null; }, 5000);
-                }
+                if (!window.__limeOpen) window.__limeOpen = window.open;
+                clearTimeout(window.__limeOpenEnd);
+                window.__limeOpenEnd = setTimeout(() => { window.open = window.__limeOpen; window.__limeOpen = null; }, 8000);
                 window.__limeWindow = '';
                 const note = u => { try { const a = new URL(String(u || ''), location.href).href; if (/^https?:/.test(a)) window.__limeWindow = a; } catch (e) {} };
                 window.open = u => {
@@ -920,11 +929,38 @@ object JsOrchestratorEngine {
                     return { closed: false, focus() {}, blur() {}, close() {}, postMessage() {}, get location() { return place; }, set location(v) { note(v); } };
                 };
                 best.scrollIntoView({ block: 'center' });
+                // What is there before, so that it can be seen whether something opens.
+                if (window.__limePress) window.__limePress.watch.disconnect();
+                const press = window.__limePress = { button: best, from: location.href, added: [] };
+                press.watch = new MutationObserver(list => { for (const m of list) { if (m.type === 'attributes') press.added.push(m.target); else for (const n of m.addedNodes) if (n.nodeType === 1) press.added.push(n); } if (press.added.length > 4000) press.watch.disconnect(); });
+                const hiddenBefore = new Set(Array.from(document.querySelectorAll('[role="dialog"],[aria-modal],dialog,aside,[hidden],[data-state],iframe')).filter(e => !seen(e)));
+                press.isNew = e => hiddenBefore.has(e);
+                press.watch.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'class', 'style', 'data-state', 'aria-hidden'] });
                 best.click();
                 return JSON.stringify({ state: window.__limeWindow ? 'URL' : 'OK', url: window.__limeWindow });
             })();
         """.trimIndent()
     }
+
+    /**
+     * Whether the pressed button opened something: OPEN, URL, or SAME when nothing happened. The
+     * button is then at "x" and "y", as parts of the width and height, for a real tap.
+     */
+    const val PRESSED_JS = """
+            (function() {
+                const press = window.__limePress;
+                if (!press) return JSON.stringify({ state: 'OPEN' });
+                if (window.__limeWindow) return JSON.stringify({ state: 'URL', url: window.__limeWindow });
+                const big = e => { if (!e.isConnected || e.contains(press.button)) return false; const r = e.getBoundingClientRect(); return r.width > innerWidth * 0.5 && r.height > innerHeight * 0.3 && r.bottom > 0 && r.top < innerHeight && getComputedStyle(e).visibility !== 'hidden'; };
+                const own = e => e.matches('iframe,[role="dialog"],[aria-modal="true"],dialog') || e.querySelector('iframe,[role="dialog"],[aria-modal="true"],dialog') || /fixed|absolute/.test(getComputedStyle(e).position);
+                if (location.href !== press.from || !press.button.isConnected || press.added.some(e => big(e) && (own(e) || press.isNew(e)))) return JSON.stringify({ state: 'OPEN' });
+                const r = press.button.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+                const top = document.elementFromPoint(x, y);
+                if (!top || !(press.button.contains(top) || top.contains(press.button))) return JSON.stringify({ state: top ? 'OPEN' : 'SAME', x: -1, y: -1 });
+                const v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight };
+                return JSON.stringify({ state: 'SAME', x: (x - v.offsetLeft) / v.width, y: (y - v.offsetTop) / v.height });
+            })();
+    """
 
     /** Closes the window with the browser again, so that the page shows its chat. */
     const val LEAVE_BROWSER_JS = """
@@ -944,14 +980,14 @@ object JsOrchestratorEngine {
             })();
     """
 
-    /** Presses the button that opens the app or document [title] on its page. "state" is OK or NONE. */
-    fun buildOpenAppJs(title: String): String {
+    /** Presses the button that opens the app or document [title] on its page. The answer is as in [buildSeeBrowserJs]. */
+    fun buildOpenAppJs(title: String, isLoose: Boolean = false): String {
         val textJson = JSONObject.quote(title)
         return """
             (function() {
                 // The page before it still stands for a moment when another one loads.
                 if (window.__limeOld) return JSON.stringify({ state: 'NONE' });
-                const title = $textJson;
+                const title = $textJson, loose = $isLoose;
                 const flat = t => (t || '').replace(/\s+/g, ' ').trim();
                 const seen = e => { const r = e.getBoundingClientRect(); return r.width > 8 && r.height > 8 && getComputedStyle(e).visibility !== 'hidden'; };
                 const OPEN = /^(?:open|view|preview|launch|try it)(?: (?:it|app|preview|canvas|artifact|in canvas|document|website))?$/i;
@@ -960,16 +996,52 @@ object JsOrchestratorEngine {
                 const labelled = b => /\b(?:artifact|canvas|immersive)\b|^preview contents$/i.test(b.getAttribute('aria-label') || '');
                 const cards = all.filter(b => OPEN.test(name(b)) || OPEN.test(flat(b.getAttribute('aria-label'))) || labelled(b));
                 // The button whose card has this name. The newest one wins.
-                const near = b => { for (let e = b, i = 0; e && i < 7; e = e.parentElement, i++) { const t = flat(e.textContent); if (title && t.includes(title)) return i; if (t.length > 400) break; } return -1; };
+                const bare = t => (t || '').replace(/\s+/g, '');
+                // The card shows its name and what it is in two lines, and here both are one text. So spaces do not count.
+                const near = b => { for (let e = b, i = 0; e && i < 7; e = e.parentElement, i++) { const t = bare(e.textContent); if (title && t.includes(bare(title))) return i; if (t.length > 400) break; } return -1; };
                 let best = title ? cards.filter(b => near(b) >= 0).reverse().sort((a, b) => near(a) - near(b))[0] : cards.pop();
                 if (!best && title) {
                     const w = document.createTreeWalker(document.body, 4);
                     for (let t = w.nextNode(); t; t = w.nextNode()) if (flat(t.data) === title && seen(t.parentElement) && !t.parentElement.closest('nav,aside,header')) best = t.parentElement.closest('button,[role="button"],a') || t.parentElement;
                 }
-                if (!best) return JSON.stringify({ state: 'NONE' });
+                // After a while the card with the most words in common is good enough, and then the newest one.
+                if (!best && loose) {
+                    const wanted = title.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 2);
+                    const score = b => { let e = b; while (e.parentElement && bare(e.parentElement.textContent).length < 300) e = e.parentElement; const t = e.textContent.toLowerCase(); return wanted.filter(w => t.includes(w)).length; };
+                    const list = cards.map(b => [score(b), b]).reverse().sort((a, b) => b[0] - a[0]);
+                    if (list.length && list[0][0] >= Math.max(1, wanted.length / 2)) best = list[0][1];
+                }
+                if (!best) {
+                    // Long chats only keep the messages near the screen on the page. This goes up bit by bit.
+                    if (loose) {
+                        const tall = Array.from(document.querySelectorAll('main,div,section')).filter(e => e.scrollHeight > e.clientHeight + 40 && e.clientHeight > 200 && /auto|scroll/.test(getComputedStyle(e).overflowY)).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0] || document.scrollingElement;
+                        if (tall) tall.scrollTop -= tall.clientHeight * 0.8;
+                    }
+                    return JSON.stringify({ state: 'NONE' });
+                }
+                const link = best.closest('a');
+                if (link && /^https?:/.test(link.href) && !/#$/.test(link.getAttribute('href'))) return JSON.stringify({ state: 'URL', url: link.href });
+                // A second window would take the place of the chat. The app opens it by itself.
+                if (!window.__limeOpen) window.__limeOpen = window.open;
+                clearTimeout(window.__limeOpenEnd);
+                window.__limeOpenEnd = setTimeout(() => { window.open = window.__limeOpen; window.__limeOpen = null; }, 8000);
+                window.__limeWindow = '';
+                const note = u => { try { const a = new URL(String(u || ''), location.href).href; if (/^https?:/.test(a)) window.__limeWindow = a; } catch (e) {} };
+                window.open = u => {
+                    if (u) note(u);
+                    const place = { assign: note, replace: note, get href() { return window.__limeWindow; }, set href(v) { note(v); } };
+                    return { closed: false, focus() {}, blur() {}, close() {}, postMessage() {}, get location() { return place; }, set location(v) { note(v); } };
+                };
                 best.scrollIntoView({ block: 'center' });
+                // What is there before, so that it can be seen whether something opens.
+                if (window.__limePress) window.__limePress.watch.disconnect();
+                const press = window.__limePress = { button: best, from: location.href, added: [] };
+                press.watch = new MutationObserver(list => { for (const m of list) { if (m.type === 'attributes') press.added.push(m.target); else for (const n of m.addedNodes) if (n.nodeType === 1) press.added.push(n); } if (press.added.length > 4000) press.watch.disconnect(); });
+                const hiddenBefore = new Set(Array.from(document.querySelectorAll('[role="dialog"],[aria-modal],dialog,aside,[hidden],[data-state],iframe')).filter(e => !seen(e)));
+                press.isNew = e => hiddenBefore.has(e);
+                press.watch.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'class', 'style', 'data-state', 'aria-hidden'] });
                 best.click();
-                return JSON.stringify({ state: 'OK' });
+                return JSON.stringify({ state: window.__limeWindow ? 'URL' : 'OK', url: window.__limeWindow });
             })();
         """.trimIndent()
     }
