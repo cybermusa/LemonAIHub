@@ -147,7 +147,8 @@ object ChatSessionStore {
                     steps = (m.optJSONArray("steps") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) } },
                     heading = m.optString("heading", ""),
                     media = m.optString("media", ""),
-                    group = m.optLong("group")
+                    group = m.optLong("group"),
+                    helps = m.optBoolean("helps")
                 )
             )
         }
@@ -213,6 +214,7 @@ object ChatSessionStore {
             if (m.heading.isNotEmpty()) mo.put("heading", m.heading)
             if (m.media.isNotEmpty()) mo.put("media", m.media)
             if (m.group != 0L) mo.put("group", m.group)
+            if (m.helps) mo.put("helps", true)
             msgArr.put(mo)
         }
         obj.put("messages", msgArr)

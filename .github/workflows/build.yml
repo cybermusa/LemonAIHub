@@ -56,6 +56,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "New: Compare. Choose it at the top of the chat, and ChatGPT, Gemini, Claude and Muse answer the same question side by side. Go on with the answer you like best. Team now opens with ready teams for videos, apps and banners, and you can make your own. The Gallery in the menu has the pictures, videos and files of all your chats. There is a LimeAI bar for the home screen of your phone, with a microphone. AI accounts now shows when an AI had a problem."
+          body: "New: the AIs of a team now help each other. One that cannot make a picture asks another one for it, and the pictures go from AI to AI by themselves. Ask in Team for a motion graphics video: Claude plans it, you see the plan first and say yes or change it, the pictures are made, Gemini writes the code, and Claude checks it. The pictures are in the preview and in the ZIP. When an AI reaches its limit in the middle, another one goes on from there and does not start over."
           files: release-apk/*.apk
           make_latest: true

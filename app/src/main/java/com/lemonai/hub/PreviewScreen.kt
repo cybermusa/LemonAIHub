@@ -40,6 +40,8 @@ class PreviewScreen(
         fun pickFiles(callback: ValueCallback<Array<Uri>>): Boolean
         fun say(text: String)
         fun closed()
+        /** A picture or video of the chat that the page uses by its name. */
+        fun fileFor(name: String): Pair<java.io.File, String>?
     }
 
     private val dialog = Dialog(activity, R.style.Theme_LimeAI)
@@ -134,6 +136,17 @@ class PreviewScreen(
                     host.say("No app can open this link")
                 }
                 return true
+            }
+
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
+                val url = request?.url ?: return null
+                if (url.host != "preview.invalid") return null
+                val (file, type) = host.fileFor(url.lastPathSegment ?: return null) ?: return null
+                return try {
+                    android.webkit.WebResourceResponse(type, null, 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), file.inputStream())
+                } catch (_: java.io.IOException) {
+                    null
+                }
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {

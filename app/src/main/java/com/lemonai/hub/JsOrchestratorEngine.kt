@@ -2173,10 +2173,10 @@ object JsOrchestratorEngine {
                     ));
 
                     // Only looked at when no answer comes, because old chats can hold these words too.
-                    const rateLimited = bodyText.includes("you've reached") ||
-                        bodyText.includes('usage limit') ||
-                        bodyText.includes('too many requests') ||
-                        bodyText.includes('limit reached');
+                    // The notice stands under the last message, which is far down on the page.
+                    const lastText = (document.body ? document.body.innerText : '').slice(-2500).toLowerCase();
+                    const LIMIT = /you(?:[\u2019']ve| have) (?:reached|hit) (?:your|the|our|a)\b[^.\n]{0,60}\b(?:limit|cap|quota)|you(?:[\u2019']re| are) (?:now )?out of (?:free |your )?(?:messages|requests|usage)|usage limit (?:reached|exceeded|resets)|too many requests|limit reached/;
+                    const rateLimited = LIMIT.test(bodyText) || LIMIT.test(lastText);
 
                     return JSON.stringify({
                         hasInput: hasInput,

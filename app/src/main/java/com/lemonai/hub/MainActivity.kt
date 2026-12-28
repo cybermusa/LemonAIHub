@@ -206,6 +206,19 @@ class MainActivity : AppCompatActivity() {
         var skip = false
         /** A question that waits for a tap of the user. */
         var question: Question? = null
+        /** What went wrong with the last message, and whether the user took the answer before it was done. */
+        var problem = ""
+        var skipped = false
+        /** Problems that another AI makes good are not reported. */
+        var mutes = 0
+        /** The AIs that can write nothing more today, and those that could not help another one. */
+        val limited = mutableSetOf<Int>()
+        val noHelp = mutableSetOf<Int>()
+
+        companion object {
+            const val LIMITS = 1
+            const val ALL = 2
+        }
     }
 
     /** The work that calls this, or null when it is called by a tap or for the open chat. */
@@ -1744,7 +1757,7 @@ class MainActivity : AppCompatActivity() {
         launchTask {
             val target = chatTarget()
             if (target != null) runWithGitHub(prompt, files, target, asked = false)
-            else if (runAi(prompt, files) != null) tell("Your answer is ready", "")
+            else if (runAi(prompt, files) != null) tell(if (planWaits()) "The plan is ready" else "Your answer is ready", "")
         }
     }
 
@@ -1897,9 +1910,11 @@ class MainActivity : AppCompatActivity() {
         runsOf(currentSession).forEach(::stopWith)
     }
 
+    private fun withoutPictures(text: String) = text.replace(Regex("!\\[[^\\]\\n]*]\\((?:pic|vid):[^)]*\\)"), "").trim()
+
     private fun stopWith(run: Run) {
         val part = run.live
-        val text = part?.let { liveText(it).replace(Regex("!\\[[^\\]\\n]*]\\((?:pic|vid):[^)]*\\)"), "").trim() }.orEmpty()
+        val text = part?.let { withoutPictures(liveText(it)) }.orEmpty()
         if (part == null || text.isEmpty()) addMessage(ChatMessage(isUser = false, senderLabel = ChatMessage.STATUS, text = "Stopped", engine = run.engine, group = run.group))
         else addMessage(ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = "${engines[part.engine].name}, stopped", engine = part.engine, steps = part.steps, group = run.group))
         // The user stopped it, so it is no news.
@@ -1972,7 +1987,7 @@ class MainActivity : AppCompatActivity() {
     /** Pictures are places without a picture until the answer is complete. */
     private fun liveText(l: LiveAnswer) =
         PAGE_PICTURE.replace(l.text) { "![${it.groupValues[1]}](pic:${it.groupValues[3]})" }
-            .let { t -> PAGE_VIDEO.replace(t) { "![${it.groupValues[1]}](vid:${it.groupValues[3]})" } }.replace(NEEDS_FIX_AT_START, "")
+            .let { t -> PAGE_VIDEO.replace(t) { "![${it.groupValues[1]}](vid:${it.groupValues[3]})" } }.replace(NEEDS_FIX_AT_START, "").let(Crew::whileWriting)
 
     private fun showLive() {
         val l = live ?: return
@@ -1988,35 +2003,88 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** What was said in this chat since [engine] spoke last. Each AI only sees its own page. */
-    private fun unseenBy(engine: Int): String {
+    private fun messagesFor(engine: Int): List<ChatMessage> {
         val messages = thisChat.messages
-        val since = messages.indexOfLast { it.engine == engine }
+        // Something that it made for another AI does not mean that it knows the rest.
+        val since = messages.indexOfLast { it.engine == engine && !it.helps }
         val current = messages.indexOfLast { it.isUser }
-        return messages.withIndex().filter { (i, m) ->
-            i > since && i != current && !m.isStatus && (m.isUser || m.engine >= 0 || since < 0)
-        }.joinToString("\n\n") { (_, m) ->
-            "### ${if (m.isUser) "User" else engines.getOrNull(m.engine)?.name ?: "Answer"}\n${MarkdownText.readable(m.text)}"
+        return messages.filterIndexed { i, m -> i > since && i != current && !m.isStatus && (m.isUser || m.engine >= 0 || since < 0) }
+    }
+
+    private fun unseenBy(engine: Int): String = messagesFor(engine).joinToString("\n\n") { m ->
+        "### ${if (m.isUser) "User" else engines.getOrNull(m.engine)?.name ?: "Answer"}\n${MarkdownText.readable(m.text)}"
+    }
+
+    /** The pictures and videos in the text of an answer. */
+    private fun picturesIn(text: String): List<MarkdownText.Picture> = MarkdownText.parse(text).flatMap {
+        when (it) {
+            is MarkdownText.Gallery -> it.pictures
+            is MarkdownText.Row -> listOf(it.picture)
+            else -> emptyList()
         }
+    }.filter { it.id.isNotEmpty() }
+
+    /** Pictures and files that [engine] has not seen yet, from the user and from the other AIs. */
+    private suspend fun filesFor(engine: Int, checks: Boolean): List<StagedAttachment> {
+        val messages = messagesFor(engine)
+        return withContext(Dispatchers.IO) { filesOf(messages, engine, checks) }
+    }
+
+    private fun filesOf(messages: List<ChatMessage>, engine: Int, checks: Boolean): List<StagedAttachment> {
+        val out = messages.flatMap { m ->
+            if (m.isUser) filesOf(m).first
+            // For a check the code is enough. Free accounts take only a few files a day.
+            else if (m.engine == engine || (checks && m.helps)) emptyList()
+            else picturesIn(m.text).mapIndexedNotNull { i, p ->
+                val file = (if (p.video) Videos.file(this@MainActivity, p.id) else Pictures.file(this@MainActivity, p.id)) ?: return@mapIndexedNotNull null
+                val type = if (p.video) Videos.typeOf(file) else Pictures.typeOf(file)
+                val name = if (m.helps) p.alt else Files.safeName(p.alt.take(40).ifBlank { "picture-${i + 1}" }.substringBeforeLast('.') + "." + type.substringAfter('/').substringBefore('+').replace("jpeg", "jpg"))
+                StagedAttachment(Uri.fromFile(file), name, type)
+            }
+        }
+        return out.filter { !it.mimeType.startsWith("video/") || engine == EngineConfigStore.IDX_GEMINI }.distinctBy { it.uri }.takeLast(MAX_PASSED)
+    }
+
+    /** What a page of this chat can use beside it: the files of the user and what the AIs made for each other. */
+    private fun teamFiles(chat: ChatSession): Map<String, File> {
+        val out = linkedMapOf<String, File>()
+        // Only on the main thread, because the list of messages changes there.
+        for (m in chat.messages) {
+            if (m.isUser) MarkdownText.parse(m.media).forEach { s -> if (s is MarkdownText.Attachment) Files.file(this, s.id)?.let { out[s.name] = it } }
+            if (m.isUser || m.helps) picturesIn(if (m.isUser) m.media else m.text).forEach { p ->
+                (if (p.video) Videos.file(this, p.id) else Pictures.file(this, p.id))?.let { out[p.alt] = it }
+            }
+        }
+        return out
+    }
+
+    /** The chat up to now as text, or as a file on the page when it is long. */
+    private suspend fun chatFor(engine: Int): String {
+        val before = unseenBy(engine)
+        if (before.length <= MAX_INLINE) return before
+        val file = withContext(Dispatchers.IO) { workFile("chat-so-far.md").apply { writeText(before) } }
+        injectLocalFileIntoWebView(engine, file, "text/markdown")
+        delay(1500)
+        return "It is long, so it is attached as ${file.name}. Read that file first."
     }
 
     /** The user's own words first, and then what this AI has to know about the others. */
-    private suspend fun partRequest(plan: List<TeamOrder.Step>, at: Int, prompt: String, maker: Int, github: GitHubContext?): String {
+    private suspend fun partRequest(
+        plan: List<TeamOrder.Step>, at: Int, engine: Int, prompt: String, maker: Int, github: GitHubContext?, passed: List<StagedAttachment>, goOn: String
+    ): String {
         val step = plan[at]
-        val name = engines[step.engine].name
-        var before = unseenBy(step.engine)
+        val name = engines[engine].name
+        val before = chatFor(engine)
         val note = github?.note.orEmpty()
-        if (plan.size == 1 && before.isEmpty()) return prompt + note
-        if (before.length > MAX_INLINE) {
-            val file = withContext(Dispatchers.IO) { workFile("chat-so-far.md").apply { writeText(before) } }
-            injectLocalFileIntoWebView(step.engine, file, "text/markdown")
-            delay(1500)
-            before = "It is long, so it is attached as ${file.name}. Read that file first."
-        }
+        if (plan.size == 1 && before.isEmpty() && goOn.isEmpty()) return prompt + note
+        val made = teamFiles(thisChat).keys
+        val missing = messagesFor(engine).flatMap { Crew.needsIn(it.text) }.filter { it.kind != Crew.Kind.HELP && it.name !in made }.map { it.name }.distinct()
         return buildString {
             append(prompt).append(ProjectFiles.NOTE_START)
             if (plan.size > 1) {
                 append("Several AIs work in this chat, and the user decides who does what. The order is ")
-                append(plan.joinToString(", ") { engines[it.engine].name }).append(". You are ").append(name).append(".")
+                append(plan.joinToString(", ") { engines[it.engine].name }).append(". You are ").append(name)
+                append(if (engine == step.engine) "." else ", and you stand in for ${engines[step.engine].name}, which cannot go on.")
                 if (step.part.isNotBlank()) append(" The user gave you this part: \"").append(step.part).append("\".")
                 append(" Do your part now and do all of it. Leave the other parts to the others.")
                 plan.getOrNull(at + 1)?.let { next ->
@@ -2024,23 +2092,32 @@ class MainActivity : AppCompatActivity() {
                     append(" Your whole answer goes to $other by itself right after this. So write out in full what $other needs, and do not ask the user to copy or open anything.")
                 }
                 if (at > 0 && !step.checks) append(" Use what the others wrote below. A prompt that was written for you is your task: carry it out now and give the user the result.")
+                if (isVideo(plan)) append("\n").append(Crew.videoBrief(step, at == 0))
                 if (step.checks && maker >= 0) {
                     append("\nYou look at the work of ${engines[maker].name}. If something in it has to be fixed, start your answer with $NEEDS_FIX and list every fix. ")
                     append("${engines[maker].name} then fixes it and you look again. If all is well, leave that word out and tell the user your result.")
-                }
+                } else append(Crew.HOW_TO_ASK)
             } else append("You are ").append(name).append(". Other AIs answered in this chat before you.")
             append("\nAnswer in the language of the user.")
+            if (plan.size > 1) append(Crew.HOW_TO_END)
+            if (passed.isNotEmpty()) append("\nThese files from this chat are attached: ").append(passed.joinToString(", ") { it.name }).append(".")
+            if (missing.isNotEmpty()) append("\nThese could not be made, so draw them with code or do without them: ").append(missing.joinToString(", ")).append(".")
             if (before.isNotEmpty()) append("\n\nThe chat before your turn:\n\n").append(before)
             append(note)
+            append(goOn)
             append("\n\nNow it is your turn, $name.")
         }
     }
 
-    private suspend fun addPart(engine: Int, reply: String, details: String) {
+    private fun isVideo(plan: List<TeamOrder.Step>) =
+        Crew.isVideoTeam(plan) || (plan.size > 1 && !plan[1].checks && thisChat.messages.any { it.isUser && Crew.wantsMotionVideo(it.text) })
+
+    private suspend fun addPart(engine: Int, reply: String, details: String, who: String = engines[engine].name) {
         settings.setTrouble(engine, "")
         setEngineState(engine, engineStates[engine])
-        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, thisChat.title) }
-        addAnswer(reply, zip, engines[engine].name, details, engine)
+        val files = teamFiles(thisChat)
+        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, thisChat.title, files) }
+        addAnswer(reply, zip, who, details, engine)
     }
 
     /** Every chat has its own place for files that are only passed on. */
@@ -2048,69 +2125,321 @@ class MainActivity : AppCompatActivity() {
 
     private fun needsFix(reply: String) = NEEDS_FIX.trimEnd(':') in reply.take(60).uppercase()
 
+    // ---------------------------------------------------------------- a team whose AIs help each other
+
+    /** A finished part and the AI that finished it. [who] names everyone who worked on it. */
+    private class Done(val engine: Int, val text: String, val who: String)
+
+    /** The parts of the work, without what the AIs only made for each other. */
+    private fun partsOf(messages: List<ChatMessage>) = messages.filter { !it.isUser && !it.isStatus && it.engine >= 0 && !it.helps }
+
+    private fun canWork(engine: Int) = work?.limited?.contains(engine) != true && engineStates[engine] != EngineState.SIGN_IN && engineStates[engine] != EngineState.CAPTCHA
+
+    private fun atLimit(engine: Int) {
+        work?.limited?.add(engine)
+        settings.setTrouble(engine, "Message limit reached")
+        setEngineState(engine, engineStates[engine])
+    }
+
+    private fun drop(message: ChatMessage) {
+        thisChat.messages.removeAll { it.id == message.id }
+        saveSessions()
+        if (thisChat === currentSession) showRows()
+    }
+
+    /**
+     * Has a part of the work done. When the AI reaches its limit in the middle, another one goes on
+     * from there with everything that exists already. [avoid] is not asked to stand in, and [open] is
+     * unfinished work from before. [send] gets what the AI has to know to go on, and whether the
+     * unfinished work is its own.
+     */
+    private suspend fun getDone(
+        first: Int, part: String, next: String, canSkip: Boolean, avoid: Int = -1, open: ChatMessage? = null, send: suspend (engine: Int, goOn: String, own: Boolean) -> String?
+    ): Done? {
+        val run = work ?: return null
+        var engine = first
+        var unfinished = open
+        var left = open?.text.orEmpty()
+        val names = linkedSetOf<String>()
+        open?.let { names += it.summary.removeSuffix(UNFINISHED).split(" and ") }
+        var again = 0
+        while (true) {
+            if (engine in run.limited) {
+                val name = engines[engine].name
+                val other = STAND_INS.firstOrNull { it != avoid && canWork(it) }
+                if (other == null) {
+                    addStatus("$name has reached its message limit, and no other AI can go on right now." + if (left.isEmpty()) "" else " The work up to here is kept. Write \"go on\" later, and it goes on from here.")
+                    return null
+                }
+                addStatus("$name has reached its message limit. ${engines[other].name} ${if (left.isEmpty()) "takes over this part" else "goes on from there"}.")
+                engine = other
+                again = 0
+            }
+            beginLive(engine, next, canSkip)
+            run.problem = ""
+            run.skipped = false
+            run.mutes = Run.LIMITS
+            val own = unfinished?.engine == engine
+            val reply = try {
+                send(engine, if (left.isEmpty()) "" else Crew.goOn(if (own) "" else engines[unfinished?.engine ?: first].name, left), own)
+            } finally {
+                run.mutes = 0
+            }
+            val limited = "limit" in run.problem ||
+                (reply != null && !run.skipped && !Crew.isWhole(reply) && ASK !in reply && diagnoseEngine(engine).rateLimited)
+            if (reply == null && !limited) return null
+            if (reply != null && !limited && (run.skipped || Crew.isWhole(reply) || ASK in reply || !Crew.isCut(reply) || again >= MAX_AGAIN)) {
+                val steps = live
+                unfinished?.let(::drop)
+                live = steps
+                names += engines[engine].name
+                return Done(engine, if (left.isEmpty()) Crew.withoutEnd(reply) else Crew.join(left, Crew.withoutEnd(reply)), names.joinToString(" and "))
+            }
+            val thought = live?.takeIf { it.engine == engine }
+            val use = Crew.usable(reply ?: thought?.let { withoutPictures(liveText(it)) }.orEmpty())
+            if (use.isNotEmpty()) {
+                left = if (left.isEmpty()) use else Crew.join(left, use)
+                names += engines[engine].name
+                unfinished?.let(::drop)
+                unfinished = ChatMessage(
+                    isUser = false, senderLabel = "Answer", text = left, summary = names.joinToString(" and ") + UNFINISHED, details = part, engine = engine, steps = thought?.steps.orEmpty()
+                ).also { addMessage(it) }
+            }
+            if (limited) atLimit(engine) else again++
+        }
+    }
+
+    /** A message about work that this AI knows. One that stands in for it reads the chat first. */
+    private suspend fun tellAbout(engine: Int, knows: Int, text: String, goOn: String, own: Boolean): String? {
+        if (own) return goOnWithOwn(engine, goOn)
+        val passed = if (engine == knows) emptyList() else filesFor(engine, checks = true)
+        if (!attachFiles(engine, passed)) return null
+        val before = if (engine == knows) "" else "Several AIs work in this chat. You are ${engines[engine].name} and stand in for ${engines[knows].name}, which cannot go on.\n\nThe chat before your turn:\n\n${chatFor(engine)}\n\n"
+        return sendAndWaitForReply(engine, before + goOn.trim().let { if (it.isEmpty()) "" else "$it\n\n" } + text)
+    }
+
+    private suspend fun goOnWithOwn(engine: Int, goOn: String): String? =
+        if (attachFiles(engine, emptyList())) sendAndWaitForReply(engine, "${goOn.trim()}\n${Crew.HOW_TO_END}\n[Go-on-${UUID.randomUUID().toString().take(4)}]") else null
+
+    /** What came back for a request, in the form in which the chat keeps it, or null when it is not what was asked for. */
+    private fun resultFor(need: Crew.Need, reply: String): String? {
+        if (need.kind == Crew.Kind.HELP) return Crew.withoutEnd(reply).takeIf { it.isNotBlank() && ASK !in it }
+        val video = need.kind == Crew.Kind.VIDEO
+        val p = picturesIn(reply).firstOrNull { it.video == video } ?: return null
+        return "![${need.name}](${if (video) "vid" else "pic"}:${p.id}${if (p.width > 0) " \"${p.width}x${p.height}\"" else ""})"
+    }
+
+    private fun isThere(need: Crew.Need, chat: ChatSession) =
+        if (need.kind == Crew.Kind.HELP) chat.messages.any { it.helps && it.details.startsWith("${need.name}, for ") } else need.name in teamFiles(chat)
+
+    /** Gets what [asker] asked for from the other AIs, one after the other. When one cannot make it, the next one tries. */
+    private suspend fun gather(needs: List<Crew.Need>, asker: Int) {
+        val run = work ?: return
+        var last = -1
+        for ((i, need) in needs.withIndex()) {
+            if (isThere(need, thisChat)) continue
+            val able = if (need.kind == Crew.Kind.HELP) STAND_INS - asker else if (need.kind == Crew.Kind.VIDEO) CLIP_MAKERS else PICTURE_MAKERS
+            // Pictures of one AI look alike.
+            val order = (listOf(need.by, last) + able).filter { it in able }.distinct()
+            var skipped = false
+            for (engine in order) {
+                if (engine in run.noHelp || !canWork(engine)) continue
+                beginLive(engine, "${need.name} for ${engines[asker].name}" + if (needs.size > 1) ", ${i + 1} of ${needs.size}" else "", canSkip = true)
+                run.problem = ""
+                run.skipped = false
+                run.mutes = Run.ALL
+                val reply = try {
+                    if (attachFiles(engine, emptyList())) sendAndWaitForReply(engine, Crew.order(need)) else null
+                } finally {
+                    run.mutes = 0
+                }
+                skipped = run.skipped
+                if (skipped) break
+                if ("limit" in run.problem) atLimit(engine) else if (reply == null) run.noHelp += engine
+                val result = reply?.let { resultFor(need, it) } ?: continue
+                settings.setTrouble(engine, "")
+                addAnswer(result, null, engines[engine].name, "${need.name}, for ${engines[asker].name}\n\n${need.what}", engine, helps = true)
+                last = engine
+                break
+            }
+            if (!isThere(need, thisChat)) addStatus(if (skipped) "${need.name} was skipped." else "No AI could make ${need.name}, so the work goes on without it.")
+        }
+    }
+
+    /** The ZIP of an answer was made before the pictures were there. */
+    private suspend fun packAgain() {
+        val at = thisChat.messages.indexOfLast { it.engine >= 0 && !it.helps && !it.isUser && !it.isStatus }
+        val old = thisChat.messages.getOrNull(at)?.takeIf { it.zipFile != null } ?: return
+        val files = teamFiles(thisChat)
+        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, old.text, thisChat.title, files) } ?: return
+        val saved = settings.autoSaveZip && withContext(Dispatchers.IO) { ZipPackager.saveToDownloads(this@MainActivity, zip.file) }
+        val now = old.copy(zipFile = zip.file, zipFileCount = zip.fileCount, zipSaved = saved)
+        val place = thisChat.messages.indexOfFirst { it.id == old.id }
+        if (place < 0) return
+        thisChat.messages[place] = now
+        saveSessions()
+        val row = chatMessages.indexOfFirst { it.id == old.id }
+        if (thisChat !== currentSession || row < 0) return
+        chatMessages[row] = now
+        chatAdapter.notifyItemChanged(row)
+    }
+
+    private fun answerTo(needs: List<Crew.Need>) = buildString {
+        val (there, missing) = needs.partition { isThere(it, thisChat) }
+        val (words, files) = there.partition { it.kind == Crew.Kind.HELP }
+        append("LimeAI asked the other AIs for you.")
+        if (files.isNotEmpty()) append(" These files are attached: ").append(files.joinToString(", ") { it.name }).append(".")
+        for (n in words) thisChat.messages.lastOrNull { it.helps && it.details.startsWith("${n.name}, for ") }?.let {
+            append("\n\n### ${n.name}, answered by ${engines[it.engine].name}\n").append(MarkdownText.readable(it.text))
+        }
+        if (missing.isNotEmpty()) append("\n\nNobody could make this, so do without it: ").append(missing.joinToString(", ") { it.name }).append(".")
+        append("\n\nNow finish your part and send the whole result, in the language of the user.").append(Crew.HOW_TO_END)
+    }
+
+    /** True while the plan of the team waits for the user. */
+    private fun planWaits() = thisChat.messages.lastOrNull { !it.isStatus }?.let { !it.isUser && Crew.PLAN_QUESTION in it.text } == true
+
     /**
      * The user says in the chat which AI does what, and that order stays for the chat. Without
      * any such words one AI answers. A check that finds mistakes sends the work back to its maker.
      */
     private suspend fun runTeam(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): List<String>? {
         val said = TeamOrder.read(userPrompt)
-        if ((said.steps.size > 1 || said.only || said.justRule) && TeamOrder.decode(thisChat.team) != said.steps) {
-            thisChat.team = TeamOrder.encode(said.steps)
-            val order = said.steps.joinToString(", then ") { engines[it.engine].name }
+        val newVideo = Crew.wantsMotionVideo(userPrompt)
+        // The user sees the plan of a video before the work goes on.
+        val ordered = if (newVideo && said.steps.size > 1 && Crew.isPlan(said.steps[0].part)) listOf(said.steps[0].copy(shows = true)) + said.steps.drop(1) else said.steps
+        if ((ordered.size > 1 || said.only || said.justRule) && TeamOrder.decode(thisChat.team) != ordered) {
+            thisChat.team = TeamOrder.encode(ordered)
+            val order = ordered.joinToString(", then ") { engines[it.engine].name }
             addStatus("This chat now works in this order: $order. Say it differently at any time to change it.")
         }
         if (said.justRule) return emptyList()
-        val plan = said.steps.ifEmpty { TeamOrder.decode(thisChat.team) }.ifEmpty { listOf(TeamOrder.Step(EngineConfigStore.IDX_GEMINI)) }
+        if (ordered.isEmpty() && newVideo && thisChat.team.isEmpty()) {
+            val team = settings.teams.firstOrNull { Crew.isVideoTeam(it.steps) } ?: Team.READY[0]
+            thisChat.team = TeamOrder.encode(team.steps)
+            addStatus("${team.name}: ${team.order(engines.map { it.name })}. Say who does what at any time to change it.")
+        }
+        val plan = ordered.ifEmpty { TeamOrder.decode(thisChat.team) }.ifEmpty { listOf(TeamOrder.Step(EngineConfigStore.IDX_GEMINI)) }
+
+        /** The step that a message came from. Another AI may have stood in for it. */
+        fun stepOf(m: ChatMessage) = plan.indexOfFirst { it.engine == m.engine && it.part == m.details }.takeIf { it >= 0 }
+            ?: plan.indexOfFirst { it.part.isNotEmpty() && it.part == m.details }.takeIf { it >= 0 } ?: plan.indexOfFirst { it.engine == m.engine }
 
         val answers = mutableListOf<String>()
-        // An AI that asked something back gets this message, and the order goes on from there.
-        val asker = thisChat.messages.lastOrNull { it.engine >= 0 }?.takeIf { ASK in it.text }?.engine
-        val first = if (said.steps.isEmpty()) maxOf(0, plan.indexOfFirst { it.engine == asker }) else 0
-        var maker = plan.take(first).lastOrNull { !it.checks }?.engine ?: -1
+        val current = thisChat.messages.indexOfLast { it.isUser }
+        val before = partsOf(thisChat.messages.take(maxOf(0, current)))
+        val last = before.lastOrNull()
+        val again = partsOf(thisChat.messages.drop(maxOf(0, current))).isNotEmpty()
+        val open = partsOf(thisChat.messages).lastOrNull()?.takeIf { ordered.isEmpty() && it.summary.endsWith(UNFINISHED) && (again || Crew.isYes(userPrompt)) && stepOf(it) >= 0 }
+        val shown = last?.takeIf { ordered.isEmpty() && Crew.PLAN_QUESTION in it.text }
+        val agreed = shown?.takeIf { open == null && Crew.isYes(userPrompt) }
+        val first = when {
+            ordered.isNotEmpty() -> 0
+            open != null -> stepOf(open)
+            agreed != null -> minOf(stepOf(agreed) + 1, plan.lastIndex)
+            // An AI that asked something back gets this message, and the order goes on from there.
+            last != null && ASK in last.text -> maxOf(0, stepOf(last))
+            // A change to something that exists needs no new plan.
+            plan[0].shows && !newVideo && before.any { stepOf(it) > 0 } -> 1
+            else -> 0
+        }
+        var maker = partsOf(thisChat.messages).lastOrNull { m -> stepOf(m).let { it in 0 until first && !plan[it].checks } }?.engine
+            ?: plan.take(first).lastOrNull { !it.checks }?.engine ?: -1
+        agreed?.let { gather(Crew.needsIn(it.text), it.engine) }
         for ((at, step) in plan.withIndex()) {
             if (at < first) continue
-            val name = engines[step.engine].name
             beginLive(step.engine, whoIsNext(plan, at), canSkip = at < plan.lastIndex)
-            val answering = at == first && pageAsks(step.engine)
-            val news = if (answering) ProjectNews() else projectNews(step.engine)
-            if (!attachFiles(step.engine, news.files + files, github?.project.takeUnless { answering }, prepare = !answering)) return answers.ifEmpty { null }
-            val request = if (answering) userPrompt else partRequest(plan, at, userPrompt + news.note, maker, github)
-            var reply = sendAndWaitForReply(step.engine, request)
-            if (reply == null) {
+            val asked = at == first && open == null && agreed == null && canWork(step.engine) && pageAsks(step.engine)
+            val done = getDone(step.engine, step.part, whoIsNext(plan, at), at < plan.lastIndex, if (step.checks) maker else -1, open.takeIf { at == first }) { engine, goOn, own ->
+                if (own) return@getDone goOnWithOwn(engine, goOn)
+                val answering = asked && engine == step.engine
+                val news = if (answering) ProjectNews() else projectNews(engine)
+                val passed = if (answering) emptyList() else filesFor(engine, step.checks)
+                if (!attachFiles(engine, news.files + passed + files, github?.project.takeUnless { answering }, prepare = !answering)) return@getDone null
+                val request = if (answering) userPrompt else partRequest(plan, at, engine, userPrompt + news.note, maker, github, passed, goOn)
+                val reply = sendAndWaitForReply(engine, request) ?: return@getDone null
+                if (!answering) projectSeenBy(engine)
+                if (engine != EngineConfigStore.IDX_GEMINI) return@getDone reply
+                // The saved answer comes without the mark for its end.
+                withGeminiButtons(request, reply).let { if (Crew.isWhole(reply) && !Crew.isWhole(it)) "$it\n${Crew.END}" else it }
+            }
+            if (done == null) {
                 // A check that did not happen does not make the work before it worthless.
                 if (step.checks) continue
                 return answers.ifEmpty { null }
             }
-            if (!answering) projectSeenBy(step.engine)
-            if (step.engine == EngineConfigStore.IDX_GEMINI) reply = withGeminiButtons(request, reply)
-            answers += reply
-            addPart(step.engine, reply.replace(NEEDS_FIX_AT_START, ""), step.part)
-            if (ASK in reply) return answers
+            var text = Crew.tagged(done.text)
+            var engine = done.engine
+            answers += text
+            val waits = step.shows && at < plan.lastIndex && ASK !in text
+            addPart(engine, text.replace(NEEDS_FIX_AT_START, "") + if (waits) Crew.PLAN_CARD else "", step.part, done.who)
+            if (waits || ASK in text) return answers
+
+            var asks = 0
+            while (true) {
+                val needs = Crew.needsIn(text)
+                if (needs.isEmpty() || asks++ >= MAX_ASKS) break
+                gather(needs, engine)
+                val code = MarkdownText.parse(text).filterIsInstance<MarkdownText.Code>()
+                if (needs.none { it.kind == Crew.Kind.HELP }) {
+                    // The code already has the names of the pictures in it, so nothing is left to do.
+                    if (needs.all { n -> code.any { n.name in it.body } }) {
+                        packAgain()
+                        break
+                    }
+                    if (plan.getOrNull(at + 1)?.checks == false) break
+                }
+                val knows = engine
+                val more = getDone(engine, step.part, whoIsNext(plan, at), at < plan.lastIndex) { who, goOn, own ->
+                    if (own || who != knows) return@getDone tellAbout(who, knows, answerTo(needs) + "\n[Help-${at + 1}-$asks]", goOn, own)
+                    val got = needs.mapNotNull { n -> teamFiles(thisChat)[n.name]?.let { StagedAttachment(Uri.fromFile(it), n.name, Files.typeOf(n.name)) } }
+                    if (attachFiles(who, got)) sendAndWaitForReply(who, answerTo(needs) + "\n[Help-${at + 1}-$asks]") else null
+                } ?: break
+                text = Crew.tagged(more.text)
+                engine = more.engine
+                answers += text
+                addPart(engine, text.replace(NEEDS_FIX_AT_START, ""), step.part, more.who)
+                if (ASK in text) return answers
+            }
+
             if (!step.checks || maker < 0) {
-                maker = step.engine
+                maker = engine
                 continue
             }
-            var verdict: String = reply
+            var verdict = text
             var round = 2
             while (needsFix(verdict) && round <= MAX_ROUNDS) {
+                val name = engines[engine].name
+                val makerNow = maker
+                val fixed = getDone(maker, "", "Fixing, round $round. $name checks it again afterwards.", canSkip = true, avoid = engine) { who, goOn, own ->
+                    tellAbout(
+                        who, makerNow,
+                        "$name checked ${if (who == makerNow) "your work" else "the work"} and found this:\n\n${MarkdownText.readable(verdict)}\n\nFix every point and send the finished work again. " +
+                            "Send every changed file in full, in the same form as before. Answer in the language of the user.${Crew.HOW_TO_END}\n[Fix-Round-$round]", goOn, own
+                    )
+                } ?: break
+                maker = fixed.engine
+                val work = Crew.tagged(fixed.text)
+                answers += work
+                addPart(maker, work, "Round $round, after the check by $name", fixed.who)
+                val needs = Crew.needsIn(work)
+                if (needs.isNotEmpty()) {
+                    gather(needs, maker)
+                    packAgain()
+                }
+                val checker = engine
                 val makerName = engines[maker].name
-                beginLive(maker, "Fixing, round $round. $name checks it again afterwards.", canSkip = true)
-                if (!attachFiles(maker, emptyList())) break
-                val fixed = sendAndWaitForReply(
-                    maker,
-                    "$name checked your work and found this:\n\n${MarkdownText.readable(verdict)}\n\nFix every point and send the finished work again. " +
-                        "Send every changed file in full, in the same form as before. Answer in the language of the user.\n[Fix-Round-$round]"
-                ) ?: break
-                answers += fixed
-                addPart(maker, fixed, "Round $round, after the check by $name")
-                beginLive(step.engine, whoIsNext(plan, at), canSkip = true)
-                verdict = sendAndWaitForReply(
-                    step.engine,
-                    "$makerName fixed its work. Look at it again. If something still has to be fixed, start your answer with $NEEDS_FIX and list it. " +
-                        "If all is well, leave that word out and tell the user your result, in the language of the user.\n\n${MarkdownText.readable(fixed)}\n[Check-Round-$round]"
-                ) ?: break
+                val checked = getDone(checker, "", whoIsNext(plan, at), canSkip = true, avoid = maker) { who, goOn, own ->
+                    tellAbout(
+                        who, checker,
+                        "$makerName fixed its work. Look at it again. If something still has to be fixed, start your answer with $NEEDS_FIX and list it. " +
+                            "If all is well, leave that word out and tell the user your result, in the language of the user.\n\n${MarkdownText.readable(work)}\n${Crew.HOW_TO_END}\n[Check-Round-$round]", goOn, own
+                    )
+                } ?: break
+                verdict = Crew.tagged(checked.text)
+                engine = checked.engine
                 answers += verdict
-                addPart(step.engine, verdict.replace(NEEDS_FIX_AT_START, ""), "Round $round")
+                addPart(engine, verdict.replace(NEEDS_FIX_AT_START, ""), "Round $round", checked.who)
                 round++
             }
         }
@@ -2132,7 +2461,7 @@ class MainActivity : AppCompatActivity() {
         return listOf(reply)
     }
 
-    private suspend fun addAnswer(text: String, zip: ZipPackager.PackagedZip?, summary: String, details: String, engine: Int = -1) {
+    private suspend fun addAnswer(text: String, zip: ZipPackager.PackagedZip?, summary: String, details: String, engine: Int = -1, helps: Boolean = false) {
         mainScope.launch { tidyStorage() }
         val thought = live?.takeIf { it.engine == engine }
         val saved = zip != null && settings.autoSaveZip &&
@@ -2149,7 +2478,8 @@ class MainActivity : AppCompatActivity() {
                 details = details,
                 engine = engine,
                 steps = thought?.steps.orEmpty(),
-                heading = thought?.heading.orEmpty()
+                heading = thought?.heading.orEmpty(),
+                helps = helps
             )
         )
         accountListOld = true
@@ -2295,6 +2625,10 @@ class MainActivity : AppCompatActivity() {
     /** Says what is wrong in the chat and offers a button that opens the page in question. */
     private fun reportProblem(engine: Int, reason: String) {
         val name = engines[engine].name
+        work?.let {
+            it.problem = reason
+            if (it.mutes == Run.ALL || (it.mutes == Run.LIMITS && "limit" in reason)) return
+        }
         addStatus("$name $reason")
         if (engineStates[engine] == EngineState.SIGNED_IN) settings.setTrouble(engine, if ("limit" in reason) "Message limit reached" else "Last message failed")
         setEngineState(engine, engineStates[engine])
@@ -2669,10 +3003,13 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- the code of an answer on a screen of its own
 
     private var preview: PreviewScreen? = null
+    /** What the page may ask for. It asks from another thread, so this is only read there. */
+    @Volatile private var previewFiles = emptyMap<String, File>()
 
     private fun openCode(code: MarkdownText.Code, others: List<MarkdownText.Code>, name: String) {
         preview?.close()
         hideKeyboard()
+        previewFiles = teamFiles(currentSession)
         preview = PreviewScreen(this, code, others, name, !shownInNightMode, previewHost)
     }
 
@@ -2716,6 +3053,11 @@ class MainActivity : AppCompatActivity() {
 
         override fun closed() {
             preview = null
+        }
+
+        override fun fileFor(name: String): Pair<File, String>? {
+            val file = previewFiles[name] ?: return null
+            return file to (if (Files.typeOf(name).startsWith("image/")) Pictures.typeOf(file) else Files.typeOf(name))
         }
     }
 
@@ -3001,6 +3343,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (work?.skip == true) {
                 work?.skip = false
+                work?.skipped = true
                 return now.takeIf { !it.isEmpty }
             }
             if (snap.unsent.isNotEmpty() && now.isEmpty) {
@@ -4237,7 +4580,7 @@ class MainActivity : AppCompatActivity() {
             ChatMessage(
                 isUser = user,
                 senderLabel = if (user) "You" else "Answer",
-                text = m.getString("text").let { if (user) ProjectFiles.withoutNote(it) else it },
+                text = m.getString("text").let { if (user) ProjectFiles.withoutNote(it) else Crew.tagged(Crew.withoutEnd(it)) },
                 summary = if (user) "" else engines[engine].name,
                 engine = if (user) -1 else engine
             )
@@ -4762,7 +5105,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         thisChat.pushSha = context.second
-        val changes = ProjectFiles.changesIn(draft)
+        if (planWaits()) return tell("The plan is ready", "")
+        val code = ProjectFiles.changesIn(draft)
+        val pictures = teamFiles(thisChat)
+        val changes = code + withContext(Dispatchers.IO) {
+            ZipPackager.picturesFor(code.associate { it.path to it.text }, pictures).map { (path, file) -> ProjectFiles.Change(path, file.readBytes()) }
+        }
         if (changes.isEmpty()) {
             allowedOnce -= thisChat.id
             if (asked && draft.none { ASK in it }) addStatus("This answer has no project files, so nothing was uploaded.")
@@ -5109,6 +5457,16 @@ class MainActivity : AppCompatActivity() {
         const val MAX_KEPT = 30L * 1024 * 1024
         val TEXT_SIZES = listOf("Small" to 0.88f, "Normal" to 1f, "Large" to 1.15f, "Very large" to 1.32f)
         const val MAX_ROUNDS = 3
+        /** At the end of the names of those who worked on something that is not complete. */
+        const val UNFINISHED = ", not finished"
+        /** So often an AI goes on with an answer that was too long for one message, and may ask the others for help. */
+        const val MAX_AGAIN = 3
+        const val MAX_ASKS = 2
+        const val MAX_PASSED = 10
+        /** Who takes over, and who makes pictures and clips. Gemini comes first, and Claude cannot make pictures. */
+        val STAND_INS = listOf(EngineConfigStore.IDX_GEMINI, EngineConfigStore.IDX_CLAUDE, EngineConfigStore.IDX_CHATGPT, EngineConfigStore.IDX_EXTRA)
+        val PICTURE_MAKERS = listOf(EngineConfigStore.IDX_GEMINI, EngineConfigStore.IDX_EXTRA, EngineConfigStore.IDX_CHATGPT)
+        val CLIP_MAKERS = listOf(EngineConfigStore.IDX_GEMINI, EngineConfigStore.IDX_EXTRA)
         const val ACCOUNT_CHATS = 12
         /** The AIs whose chats can be listed and deleted from here. */
         val ACCOUNT_ENGINES = 0..2

@@ -19,9 +19,9 @@ data class Team(val name: String, val steps: List<TeamOrder.Step>) {
     companion object {
         val READY = listOf(
             Team("Video team", listOf(
-                step(EngineConfigStore.IDX_CHATGPT, "Write the full script with a strong start, and say for every scene what is seen"),
-                step(EngineConfigStore.IDX_CLAUDE, "Make the script clearer and more natural, and send all of it in its final form"),
-                step(EngineConfigStore.IDX_EXTRA, "Make the picture or the video for the script")
+                TeamOrder.Step(EngineConfigStore.IDX_CLAUDE, "Plan the whole motion graphics video, scene by scene", shows = true),
+                step(EngineConfigStore.IDX_GEMINI, "Write the code of the motion graphics video from the plan"),
+                TeamOrder.Step(EngineConfigStore.IDX_CLAUDE, "Check the code of the video against the plan", checks = true)
             )),
             Team("App team", listOf(
                 step(EngineConfigStore.IDX_CHATGPT, "Plan the app: what it does, its screens and its files"),
@@ -35,6 +35,15 @@ data class Team(val name: String, val steps: List<TeamOrder.Step>) {
         )
 
         private fun step(engine: Int, part: String) = TeamOrder.Step(engine, part)
+
+        /** The first Video team. It could not help each other, and gives way to the one of today unless the user changed it. */
+        private val OLD_VIDEO = Team("Video team", listOf(
+            step(EngineConfigStore.IDX_CHATGPT, "Write the full script with a strong start, and say for every scene what is seen"),
+            step(EngineConfigStore.IDX_CLAUDE, "Make the script clearer and more natural, and send all of it in its final form"),
+            step(EngineConfigStore.IDX_EXTRA, "Make the picture or the video for the script")
+        ))
+
+        fun current(teams: List<Team>) = teams.map { if (it == OLD_VIDEO) READY[0] else it }
 
         fun encode(teams: List<Team>): JSONArray = JSONArray().apply {
             teams.forEach { put(JSONObject().put("name", it.name).put("steps", TeamOrder.encode(it.steps))) }
@@ -50,6 +59,8 @@ class TeamSheet(private val activity: AppCompatActivity, private val names: List
     private val sheet = BottomSheetDialog(activity)
     private val v = SheetTeamBinding.inflate(activity.layoutInflater)
     private val rows = mutableListOf<Pair<ItemTeamStepBinding, IntArray>>()
+    /** Steps whose result the user wants to see before the next one starts. */
+    private val shown = mutableSetOf<ItemTeamStepBinding>()
 
     fun show(team: Team?, onDelete: () -> Unit, onSave: (Team) -> Unit) {
         v.tvTeamTitle.text = if (team == null) "New team" else "Change team"
@@ -71,7 +82,7 @@ class TeamSheet(private val activity: AppCompatActivity, private val names: List
             sheet.dismiss()
             onSave(Team(name, rows.mapIndexed { i, (row, engine) ->
                 val part = row.etPart.text.toString().trim()
-                TeamOrder.Step(engine[0], part, i > 0 && TeamOrder.isCheck(part))
+                TeamOrder.Step(engine[0], part, i > 0 && TeamOrder.isCheck(part), row in shown && i < rows.size - 1)
             }))
         }
         sheet.setContentView(v.root)
@@ -83,6 +94,7 @@ class TeamSheet(private val activity: AppCompatActivity, private val names: List
         val row = ItemTeamStepBinding.inflate(activity.layoutInflater, v.stepList, true)
         val engine = intArrayOf(step.engine)
         rows += row to engine
+        if (step.shows) shown += row
         row.tvStepAi.text = names[step.engine]
         row.etPart.setText(step.part)
         row.tvStepAi.setOnClickListener { anchor ->

@@ -12,7 +12,7 @@ import java.text.Normalizer
 object TeamOrder {
 
     /** [part] is what the user wrote for this AI. A step that [checks] looks at the work before it. */
-    data class Step(val engine: Int, val part: String = "", val checks: Boolean = false)
+    data class Step(val engine: Int, val part: String = "", val checks: Boolean = false, /** The user agrees with it before the next one starts. */ val shows: Boolean = false)
 
     /** [only] is set for "only Gemini". [justRule] is set when the message has no work in it, only the order. */
     data class Order(val steps: List<Step>, val only: Boolean, val justRule: Boolean)
@@ -34,6 +34,9 @@ object TeamOrder {
 
     // What speech recognition makes of the names. They count only next to a name that is sure.
     private val misheard = listOf(EngineConfigStore.IDX_GEMINI to "জিমেইল|জিমেল", EngineConfigStore.IDX_CLAUDE to "ক্লাউড|cloud")
+
+    /** The AI with this name, or -1. */
+    fun engineOf(word: String): Int = names.firstOrNull { (_, pattern) -> word.isNotEmpty() && Regex(nfc(pattern), RegexOption.IGNORE_CASE).matches(nfc(word)) }?.first ?: -1
 
     private fun nfc(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC)
     private fun rx(s: String) = Regex(nfc(s), RegexOption.IGNORE_CASE)
@@ -142,12 +145,12 @@ object TeamOrder {
     fun isCheck(part: String) = checking.containsMatchIn(nfc(part))
 
     fun encode(steps: List<Step>): String = JSONArray().apply {
-        steps.forEach { put(JSONObject().put("e", it.engine).put("part", it.part).put("checks", it.checks)) }
+        steps.forEach { put(JSONObject().put("e", it.engine).put("part", it.part).put("checks", it.checks).apply { if (it.shows) put("shows", true) }) }
     }.toString()
 
     fun decode(saved: String): List<Step> = try {
         val a = JSONArray(saved.ifEmpty { "[]" })
-        (0 until a.length()).map { a.getJSONObject(it) }.map { Step(it.getInt("e"), it.optString("part"), it.optBoolean("checks")) }
+        (0 until a.length()).map { a.getJSONObject(it) }.map { Step(it.getInt("e"), it.optString("part"), it.optBoolean("checks"), it.optBoolean("shows")) }
             .filter { it.engine in 0..EngineConfigStore.IDX_EXTRA }
     } catch (_: org.json.JSONException) {
         emptyList()

@@ -24,7 +24,7 @@ object ZipPackager {
     data class PackagedZip(val file: File, val fileCount: Int)
 
     /** Puts every code block of [responseText] into one ZIP. Returns null when there is no code. */
-    fun packageResponseToZip(context: Context, responseText: String, title: String): PackagedZip? {
+    fun packageResponseToZip(context: Context, responseText: String, title: String, pictures: Map<String, File> = emptyMap()): PackagedZip? {
         val blocks = MarkdownText.parse(responseText).filterIsInstance<MarkdownText.Code>().filter { !it.isWriting }
         val extractedFiles = linkedMapOf<String, String>()
         blocks.forEachIndexed { idx, block ->
@@ -37,6 +37,7 @@ object ZipPackager {
         }
 
         if (extractedFiles.isEmpty()) return null
+        val more = picturesFor(extractedFiles, pictures)
         extractedFiles[RESPONSE_FILE] = MarkdownText.readable(responseText)
 
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "LimeAI")
@@ -50,9 +51,25 @@ object ZipPackager {
                 zos.write(content.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
+            more.forEach { (name, file) ->
+                zos.putNextEntry(ZipEntry(name))
+                file.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
         }
 
-        return PackagedZip(zipFile, extractedFiles.size)
+        return PackagedZip(zipFile, extractedFiles.size + more.size)
+    }
+
+    /** The pictures that the code uses, at the places where it looks for them. */
+    fun picturesFor(code: Map<String, String>, pictures: Map<String, File>): Map<String, File> {
+        val out = linkedMapOf<String, File>()
+        for ((name, file) in pictures) code.entries.firstOrNull { name in it.value }?.let { (path, text) ->
+            val folder = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+            val place = folder + Crew.placeOf(name, text)
+            if (place !in code) out[place] = file
+        }
+        return out
     }
 
     /** The files in a ZIP, ready to upload. */

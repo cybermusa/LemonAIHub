@@ -74,7 +74,8 @@ object MarkdownText {
             "static|void|int|try|catch|finally|except|with|as|is|export|default|extends|override)\\b"
     )
 
-    fun parse(source: String): List<Segment> {
+    fun parse(text: String): List<Segment> {
+        val source = Crew.readable(text)
         val out = mutableListOf<Segment>()
         var pos = 0
         for (m in fence.findAll(source)) {
@@ -247,7 +248,8 @@ object MarkdownText {
             .map { show(picture.replace(it, "$1").trim().replace("\\|", "|")) }
 
     /** The answer as clean text to copy or share. Code and tables stay as they are. */
-    fun readable(source: String): String {
+    fun readable(text: String): String {
+        val source = Crew.readable(text)
         if (!hasTags(source) && !picture.containsMatchIn(source)) return source
         val out = StringBuilder()
         var pos = 0

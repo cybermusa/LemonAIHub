@@ -86,7 +86,7 @@ class Settings(context: Context) {
 
     var teams: List<Team>
         get() = try {
-            prefs.getString("teams", null)?.let { Team.decode(JSONArray(it)) } ?: Team.READY
+            prefs.getString("teams", null)?.let { Team.current(Team.decode(JSONArray(it))) } ?: Team.READY
         } catch (_: org.json.JSONException) {
             Team.READY
         }

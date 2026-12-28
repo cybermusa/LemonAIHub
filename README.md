@@ -29,6 +29,12 @@ Say who does what in your own words, in English or Bangla. Each AI gets the work
 
 The order stays for the rest of the chat until you say it differently. Teams for videos, apps and banners are ready to use, and you can make your own.
 
+The AIs of a team also help each other:
+
+- **They ask each other.** An AI that cannot make a picture asks another one for it, and the finished picture goes on to the one that needs it.
+- **You see the plan first.** Ask for a motion graphics video, and Claude plans it scene by scene. The work goes on when you say yes. Then Gemini writes the code with the real pictures, and Claude checks it.
+- **A limit is no end.** When an AI reaches its message limit in the middle, another one goes on from there with everything that is done so far.
+
 ## Highlights
 
 |  |  |
@@ -101,6 +107,7 @@ All of these are in `app/src/main/java/com/lemonai/hub`.
 | `MainActivity.kt` | The chat screen and the work of the AIs |
 | `JsOrchestratorEngine.kt` | Reads and writes on the pages of the AIs |
 | `TeamOrder.kt` | Finds out from a message which AI does what |
+| `Crew.kt` | How the AIs of a team ask each other for help and go on with unfinished work |
 | `MarkdownText.kt`, `ChatAdapter.kt` | Draw the answers |
 | `Pictures.kt`, `Videos.kt`, `Files.kt`, `Storage.kt` | Pictures, videos and files on the phone |
 | `GitHubSyncManager.kt`, `GitHubPublisher.kt` | GitHub sign-in, uploads and builds |

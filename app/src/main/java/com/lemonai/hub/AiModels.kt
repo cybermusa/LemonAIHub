@@ -30,7 +30,9 @@ data class ChatMessage(
     /** Pictures and videos that the user sent with it, written like those in answers. */
     val media: String = "",
     /** The question that several AIs answered, as the number of its message, or 0. Only in a comparison. */
-    val group: Long = 0
+    val group: Long = 0,
+    /** It was made for another AI that asked for it. */
+    val helps: Boolean = false
 ) {
     companion object {
         /** Sender label of small grey notices. The older app versions used the other two. */
