@@ -52,6 +52,9 @@ object MarkdownText {
     /** An app or a document that the AI made. It opens on the AI's page. */
     data class App(val title: String) : Segment
 
+    /** A file that the AI made. [id] is its number in [Files], or empty when the app does not have it yet. */
+    data class Attachment(val name: String, val id: String) : Segment
+
     const val WRITING = "writing"
     private val fence = Regex("(?m)^[ \\t]*(`{3,})([\\w+#.-]*)[^\\n]*\\n([\\s\\S]*?)^[ \\t]*\\1[ \\t]*$")
     private val fileHeader =
@@ -81,7 +84,7 @@ object MarkdownText {
     // Gemini's tags. An attribute value may hold any character, even ">".
     private const val ATTRS = "(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?"
     private const val KNOWN = "lmdx|Sequence|Steps|Step|Timeline|TimelineEvent|ElicitationsGroup|Elicitations|Elicitation|" +
-        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeAsk|LimeForm|LimeField|LimeOption|LimeFrame|LimeApp"
+        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeAsk|LimeForm|LimeField|LimeOption|LimeFrame|LimeApp|LimeFile"
     private val attr = Regex("([A-Za-z_][\\w-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
     private val choiceTag = Regex(
         "<(ElicitationsGroup|Elicitations)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)|<FollowUp\\b($ATTRS)(?:/>|>[\\s\\S]*?</FollowUp\\s*>)"
@@ -90,7 +93,7 @@ object MarkdownText {
     private val pictureTag = Regex("<(Image|Carousel|TemplateWidget)\\b$ATTRS(?:/>|>[\\s\\S]*?</\\1\\s*>)")
     private val stepTag = Regex("<(Step|TimelineEvent)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)")
     private val stepsTag = Regex("<(Sequence|Steps|Timeline)\\b$ATTRS>([\\s\\S]*?)</\\1\\s*>")
-    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>|<LimeApp\\b($ATTRS)/>")
+    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>|<LimeApp\\b($ATTRS)/>|<LimeFile\\b($ATTRS)/>")
     private val appTag = Regex("<LimeApp\\b($ATTRS)/>")
     /** Older versions wrote the name of an app as a heading over an empty frame. */
     private val namedFrame = Regex("(?m)^#{1,6} ([^\\n]{2,140})\\n+<LimeFrame/>")
@@ -165,6 +168,7 @@ object MarkdownText {
             if (m.value.startsWith("<LimeForm")) toForm(m.groupValues[2], m.groupValues[3]).let { if (it.fields.isNotEmpty()) out.add(it) }
             else if (m.value.startsWith("<LimeAsk")) toAsk(m).let { if (it.options.isNotEmpty() && !answered.containsMatchIn(it.question)) out.add(it) }
             else if (m.value.startsWith("<LimeApp")) out.add(App(attributes(m.groupValues[6])["title"].orEmpty()))
+            else if (m.value.startsWith("<LimeFile")) attributes(m.groupValues[7]).let { a -> out.add(Attachment(a["name"].orEmpty(), a["id"].orEmpty())) }
             // The empty frame after an app is its preview.
             else if (m.value.startsWith("<LimeFrame")) { if (out.lastOrNull() != Elsewhere && out.lastOrNull() !is App) out.add(Elsewhere) }
             else {
@@ -245,6 +249,7 @@ object MarkdownText {
             val forms = ownTag.replace(picture.replace(hide(text)) { if (it.groupValues[1].isBlank()) "" else "(${it.groupValues[1]})" }) { m ->
                 if (m.value.startsWith("<LimeAsk")) toAsk(m).let { q -> "\n\n${q.question}\n${q.options.mapIndexed { i, o -> "${i + 1}. $o" }.joinToString("\n")}" }
                 else if (m.value.startsWith("<LimeApp")) attributes(m.groupValues[6])["title"].orEmpty()
+                else if (m.value.startsWith("<LimeFile")) attributes(m.groupValues[7])["name"].orEmpty()
                 else if (!m.value.startsWith("<LimeForm")) m.value
                 else toForm(m.groupValues[2], m.groupValues[3]).fields.joinToString("\n\n", "\n\n", "\n\n") { f ->
                     (listOf(f.label) + f.options.map { "- $it" }).filter { it.isNotEmpty() }.joinToString("\n")
@@ -286,16 +291,19 @@ object MarkdownText {
         return (text + left.joinToString("") { "\n\n" + it.joinToString("\n\n") }).trim()
     }
 
-    fun withoutApps(text: String) = appTag.replace(text, "")
+    private val fileTag = Regex("<LimeFile\\b($ATTRS)/>")
+
+    fun withoutApps(text: String) = fileTag.replace(appTag.replace(text, ""), "")
 
     /** The saved Gemini answer only knows that there are apps, and the page, [shown], knows their names. */
     fun withApps(saved: String, shown: String): String {
         val left = appTag.findAll(shown).map { it.value }.toMutableList()
         val text = appTag.replace(saved) { left.removeFirstOrNull() ?: it.value }
-        return (left.joinToString("") { "$it\n\n" } + text).trim()
+        val files = fileTag.findAll(shown).map { it.value }.filter { it !in text }.joinToString("") { "\n\n$it" }
+        return (left.joinToString("") { "$it\n\n" } + text + files).trim()
     }
 
-    private val whole = Regex("<LimeRow>[\\s\\S]*?</LimeRow>|<LimeForm\\b[\\s\\S]*?</LimeForm>|<LimeAsk\\b[\\s\\S]*?</LimeAsk>|<Elicitations>[\\s\\S]*?</Elicitations>|<LimeFrame/>|<LimeApp\\b[^\\n]*?/>|!?\\[[^\\]\\n]*]\\([^)\\n]*\\)")
+    private val whole = Regex("<LimeRow>[\\s\\S]*?</LimeRow>|<LimeForm\\b[\\s\\S]*?</LimeForm>|<LimeAsk\\b[\\s\\S]*?</LimeAsk>|<Elicitations>[\\s\\S]*?</Elicitations>|<LimeFrame/>|<LimeApp\\b[^\\n]*?/>|<LimeFile\\b[^\\n]*?/>|!?\\[[^\\]\\n]*]\\([^)\\n]*\\)")
 
     /**
      * The beginning of an answer that is still being written: about [length] characters, but never

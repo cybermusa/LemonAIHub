@@ -31,10 +31,12 @@ import com.lemonai.hub.databinding.ItemAppBinding
 import com.lemonai.hub.databinding.ItemChatMessageBinding
 import com.lemonai.hub.databinding.ItemChoiceBinding
 import com.lemonai.hub.databinding.ItemCodeBlockBinding
+import com.lemonai.hub.databinding.ItemFileBinding
 import com.lemonai.hub.databinding.ItemLiveBinding
 import com.lemonai.hub.databinding.ItemProgressBinding
 import com.lemonai.hub.databinding.ItemWritingBinding
 import java.io.File
+import java.util.Locale
 
 enum class StepState { WAITING, BUSY, DONE }
 
@@ -61,6 +63,8 @@ class ChatAdapter(
     private val onPicture: (String, String) -> Unit,
     private val onOpenSite: (Int) -> Unit,
     private val onOpenApp: (Int, String) -> Unit,
+    private val onOpenCode: (MarkdownText.Code, List<MarkdownText.Code>) -> Unit,
+    private val onFile: (MarkdownText.Attachment, Int, Boolean) -> Unit,
     private val onLiveDrawn: () -> Unit,
     private val onSavePicture: (String) -> Unit,
     private val videoHost: VideoCard.Host,
@@ -403,6 +407,16 @@ class ChatAdapter(
                     card.btnOpenApp.setOnClickListener { onOpenApp(msg.engine, segment.title) }
                     box.addView(card.root)
                 }
+                is MarkdownText.Attachment -> {
+                    val card = ItemFileBinding.inflate(inflater, box, false)
+                    val file = Files.file(ctx, segment.id)
+                    card.tvFileName.text = segment.name
+                    val kind = Files.extension(segment.name).uppercase(Locale.US).ifEmpty { "File" }
+                    card.tvFileKind.text = if (file == null) kind else "$kind, ${Storage.text(file.length())}"
+                    card.root.setOnClickListener { onFile(segment, msg.engine, false) }
+                    card.btnSaveFile.setOnClickListener { onFile(segment, msg.engine, true) }
+                    box.addView(card.root)
+                }
                 is MarkdownText.Ask -> box.addView(ask(ctx, segment, "${msg.id}/$at"))
                 is MarkdownText.Choices -> {
                     if (segment.question.isNotEmpty()) {
@@ -429,8 +443,9 @@ class ChatAdapter(
                     code.tvCodeName.text = segment.fileName ?: segment.lang.ifBlank { "Code" }
                     val lines = segment.body.lines()
                     val shown = if (lines.size <= MAX_LINES) segment.body
-                    else lines.take(MAX_LINES).joinToString("\n") + "\n\n${lines.size - MAX_LINES} more lines. Copy to get all."
+                    else lines.take(MAX_LINES).joinToString("\n") + "\n\n${lines.size - MAX_LINES} more lines. Open to see all."
                     code.tvCode.text = MarkdownText.highlight(shown, ContextCompat.getColor(ctx, R.color.accent))
+                    code.btnOpenCode.setOnClickListener { onOpenCode(segment, segments.filterIsInstance<MarkdownText.Code>().filter { it !== segment && !it.isWriting }) }
                     code.btnCopyCode.setOnClickListener { copy(ctx, segment.body) }
                     box.addView(code.root)
                 }

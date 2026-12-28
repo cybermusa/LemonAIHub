@@ -4,4 +4,5 @@
     <exclude domain="sharedpref" path="limeai_github_prefs.xml" />
     <exclude domain="file" path="pictures/" />
     <exclude domain="file" path="videos/" />
+    <exclude domain="file" path="files/" />
 </full-backup-content>

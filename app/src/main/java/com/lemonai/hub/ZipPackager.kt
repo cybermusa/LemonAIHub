@@ -103,13 +103,22 @@ object ZipPackager {
             .ifBlank { "output.txt" }
     }
 
-    private fun extensionForLanguage(lang: String): String = when (lang) {
+    fun extensionForLanguage(lang: String): String = when (lang) {
         "kotlin", "kt" -> "kt"
         "java" -> "java"
         "python", "py" -> "py"
         "javascript", "js" -> "js"
         "typescript", "ts" -> "ts"
-        "html" -> "html"
+        "html", "htm" -> "html"
+        "jsx", "react" -> "jsx"
+        "tsx" -> "tsx"
+        "svg", "csv", "tsv", "php", "swift", "dart", "lua", "scss" -> lang
+        "markdown", "md" -> "md"
+        "go", "golang" -> "go"
+        "rust", "rs" -> "rs"
+        "ruby", "rb" -> "rb"
+        "csharp", "cs", "c#" -> "cs"
+        "mermaid", "mmd" -> "mmd"
         "css" -> "css"
         "xml" -> "xml"
         "json" -> "json"

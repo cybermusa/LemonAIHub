@@ -21,11 +21,107 @@ object JsOrchestratorEngine {
             "late.set(id,setTimeout(()=>{if(!done){drop(id);go(performance.now())}},300));return id};" +
             "window.cancelAnimationFrame=id=>{clearTimeout(late.get(id));late.delete(id);drop(id)}})()"
 
+    const val CATCH_FILES_JS = """
+            (function() {
+                // Sign-ins and checks that a person is there are left alone.
+                if (window.__limeSendFile || /(^|\.)(accounts\.google|cloudflare|recaptcha|hcaptcha|arkoselabs|stripe|auth\.openai|appleid\.apple)\./.test('.' + location.hostname + '.')) return;
+                const made = new Map(), make = URL.createObjectURL;
+                const text = part => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = no; r.readAsDataURL(part); });
+                /** Gives a file to the app in parts. */
+                window.__limeSendFile = async (blob, name) => {
+                    const id = Math.random().toString(36).slice(2) + Date.now().toString(36), PART = 393216;
+                    for (let at = 0; at === 0 || at < blob.size; at += PART) {
+                        window.limeFiles.postMessage(JSON.stringify({ id: id, name: String(name || '').slice(0, 200), type: blob.type, size: blob.size, at: at, data: await text(blob.slice(at, at + PART)) }));
+                    }
+                };
+                /** For a page that wants to download an address which only it can read. */
+                window.__limeFetchFile = async (url, name) => { try { await window.__limeSendFile(await (await fetch(url)).blob(), name); return 'OK'; } catch (e) { return 'FAILED'; } };
+                const taken = new WeakSet();
+                const take = a => {
+                    if (!a || window.__limePressing || !window.limeFiles || !a.hasAttribute('download') || !/^(blob|data):/.test(a.href)) return false;
+                    // Only what a person asked for.
+                    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return false;
+                    if (taken.has(a)) return true;
+                    taken.add(a); setTimeout(() => taken.delete(a), 500);
+                    const kept = made.get(a.href) && made.get(a.href).deref(), name = a.getAttribute('download');
+                    (kept ? Promise.resolve(kept) : fetch(a.href).then(r => r.blob())).then(b => window.__limeSendFile(b, name)).catch(() => {});
+                    return true;
+                };
+                // An artifact runs in a frame of its own. The page of the AI itself is only watched while a person looks at it.
+                window.__limeCatch = () => {
+                    if (window.__limeCatches) return;
+                    window.__limeCatches = true;
+                    URL.createObjectURL = function(o) {
+                        const u = make.call(URL, o);
+                        if (o instanceof Blob) { made.set(u, new WeakRef(o)); if (made.size > 200) made.delete(made.keys().next().value); }
+                        return u;
+                    };
+                    const click = HTMLAnchorElement.prototype.click, send = EventTarget.prototype.dispatchEvent;
+                    HTMLAnchorElement.prototype.click = function() { if (!take(this)) click.call(this); };
+                    HTMLAnchorElement.prototype.dispatchEvent = function(e) { return e && e.type === 'click' && !this.isConnected && take(this) ? true : send.call(this, e); };
+                    window.addEventListener('click', e => { const a = e.target && e.target.closest && e.target.closest('a[download]'); if (take(a)) e.preventDefault(); }, true);
+                };
+                if (window !== window.top || location.hostname === 'preview.invalid') window.__limeCatch();
+            })();
+    """
+
     /**
      * Converts a rendered reply back to Markdown. Plain innerText drops the ``` fences,
      * and without them neither the ZIP packager nor the chat screen can find the code.
      */
     private val TO_MARKDOWN_JS = """
+        /** Files that an answer offers to download: the part of the page that stands for each, its name and its button. */
+        function limeFiles(root) {
+            const EXT = 'docx?|xlsx?|pptx?|pdf|csv|tsv|zip|rar|7z|txt|md|rtf|odt|epub|json|xml|ya?ml|html?|css|js|ts|py|ipynb|sql|svg|ics|mp3|wav|m4a|ogg|flac|psd|ttf|apk|srt|vtt|png|jpe?g|webp|gif|mp4';
+            const NAMED = new RegExp('[^\\/\\\\\\n:*?"<>|]{1,120}\\.(?:' + EXT + ')(?![\\w.])', 'i');
+            const flat = t => (t || '').replace(/\s+/g, ' ').trim();
+            const words = e => flat(Array.from(e.childNodes).map(c => c.nodeType === 3 ? c.data : c.nodeType === 1 && !c.matches('mat-icon,svg,style,script,.google-symbols') ? words(c) : '').join(' '));
+            const seen = e => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1; };
+            const out = new Map();
+            const put = (el, name, button) => {
+                name = flat(name).replace(/^(?:download|get|save)(?: (?:the|your))?(?: file)?:? +(?=\S+\.\w+$)/i, '').slice(0, 120);
+                if (name && !Array.from(out.keys()).some(o => o.contains(el) || el.contains(o))) out.set(el, { name: name, button: button });
+            };
+            for (const b of root.querySelectorAll('a,button,[role="button"]')) {
+                if (b.closest('pre,code-block,.cm-editor,nav,aside,header,form,[role="toolbar"],[role="dialog"]') || !seen(b)) continue;
+                const href = b.tagName === 'A' ? b.getAttribute('href') || '' : '', said = words(b), label = flat(b.getAttribute('aria-label') || b.getAttribute('title'));
+                const called = (NAMED.exec(b.getAttribute('download') || '') || NAMED.exec(said) || NAMED.exec(label) || [])[0];
+                const direct = /^(?:sandbox:|blob:)/.test(href) || /\/mnt\/data\//.test(href) || (b.tagName === 'A' && b.hasAttribute('download') && !b.querySelector('img,video'));
+                if (direct || b.matches('.behavior-btn')) {
+                    let last = ''; try { last = decodeURIComponent(href.split(/[?#]/)[0].split('/').pop()); } catch (e) {}
+                    if (/^blob:/.test(href)) last = '';
+                    put(b, called || (NAMED.test(last) ? last : '') || said || label, b);
+                    continue;
+                }
+                if (b.tagName === 'A' && href && !/^(?:#|javascript:)/i.test(href)) {
+                    // An ordinary link to a file on the site of the AI itself.
+                    let u; try { u = new URL(href, location.href); } catch (e) { continue; }
+                    if (called && u.origin === location.origin && /file|download|artifact|attachment|asset/i.test(u.pathname)) put(b, called, b);
+                    continue;
+                }
+                const wants = /^download\b/i.test(said) || /^download\b/i.test(label);
+                if (!wants && !(called && said.length < 160 && /\bdownload\b/i.test(label))) continue;
+                if (/\b(?:code|image|photo|picture|video|audio|all|as png|chat|table|full size)\b/i.test((said || label).replace(NAMED, ''))) continue;
+                if (called) { put(b, called, b); continue; }
+                // A card with a name, the kind of file and a button.
+                for (let e = b.parentElement, i = 0; e && e !== root && i < 6; e = e.parentElement, i++) {
+                    if (e.querySelector('pre,code-block,.cm-editor,table') || Array.from(e.querySelectorAll('img,video,canvas')).some(x => x.getBoundingClientRect().width >= 80)) break;
+                    const t = words(e);
+                    if (t.length > 200) break;
+                    const whole = NAMED.exec(t), kind = t.match(new RegExp('(?:^|[^\\w.])(' + EXT + ')(?![\\w.])', 'i'));
+                    if (whole) {
+                        const own = Array.from(e.querySelectorAll('*')).filter(x => !x.children.length).map(x => NAMED.exec(flat(x.textContent))).find(x => x);
+                        put(e, (own || whole)[0].replace(/ Download$/i, ''), b); break;
+                    }
+                    if (kind) {
+                        const title = Array.from(e.querySelectorAll('*')).filter(x => !x.children.length && !b.contains(x)).map(x => flat(x.textContent)).find(x => x.length > 1);
+                        if (title && title.toLowerCase() !== kind[1].toLowerCase()) { put(e, title + '.' + kind[1].toLowerCase(), b); break; }
+                    }
+                }
+            }
+            return out;
+        }
+
         function toMarkdown(root) {
             const BLOCK = /^(P|DIV|SECTION|ARTICLE|UL|OL|BLOCKQUOTE|RESPONSE-ELEMENT|MESSAGE-CONTENT|FIGURE|FORM|FIELDSET|HEADER|FOOTER|DL|DT|DD|DETAILS|SUMMARY|ASIDE)$/;
             const BLOCKS = 'p,div,section,article,ul,ol,blockquote,table,pre,h1,h2,h3,h4,h5,h6,figure,form,code-block,response-element';
@@ -130,8 +226,10 @@ object JsOrchestratorEngine {
                         !(video ? /\b(code|pdf|csv|zip|app|image|photo|audio|all)\b/i : /\b(code|pdf|csv|zip|app|video|audio|all)\b/i).test(t) && !b.disabled;
                 });
                 /** Presses a download button and hands every file to [offer] before it is saved. That answers DONE, SOON for the last two seconds, or nothing. */
-                const press = async (button, offer, seconds) => {
+                const press = async (button, offer, seconds, enough) => {
                     const blobs = [], links = [], make = URL.createObjectURL, click = HTMLAnchorElement.prototype.click, send = HTMLAnchorElement.prototype.dispatchEvent, open = window.open;
+                    const was = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, 'dispatchEvent');
+                    window.__limePressing = true;
                     const take = a => { if (!a || !a.href || !(a.hasAttribute('download') || /^blob:/.test(a.href))) return false; links.push(a.href); return true; };
                     const stop = e => { const a = e.target && e.target.closest && e.target.closest('a[href]'); if (take(a)) e.preventDefault(); };
                     URL.createObjectURL = function(o) { if (o instanceof Blob) blobs.push(o); return make.call(URL, o); };
@@ -142,7 +240,7 @@ object JsOrchestratorEngine {
                     try {
                         button.click();
                         const most = seconds * 5;
-                        for (let i = 0; i < most; i++) {
+                        for (let i = 0; i < most && !(enough && enough()); i++) {
                             await wait(200);
                             while (blobs.length || links.length) {
                                 const said = await offer(blobs.length ? { blob: blobs.shift() } : { url: links.shift() });
@@ -153,6 +251,8 @@ object JsOrchestratorEngine {
                         return false;
                     } finally {
                         URL.createObjectURL = make; HTMLAnchorElement.prototype.click = click; delete HTMLAnchorElement.prototype.dispatchEvent; window.open = open;
+                        if (was) Object.defineProperty(HTMLAnchorElement.prototype, 'dispatchEvent', was);
+                        window.__limePressing = false;
                         document.removeEventListener('click', stop, true);
                     }
                 };
@@ -332,9 +432,11 @@ object JsOrchestratorEngine {
                 return '\n\n' + mark + 'writing\n' + t + '\n' + mark + '\n\n';
             }
 
+            const files = limeFiles(root);
             // ---- a small app or a document that the AI made. The page shows a card with its name and a button to open it.
             const apps = new Map();
             for (const b of root.querySelectorAll('button,[role="button"],a')) {
+                if (Array.from(files.keys()).some(f => f.contains(b) && !/^(?:open|view|preview)/i.test(wordsOf(b)))) continue;
                 if (b.closest('pre,code-block,.cm-editor') || (b.tagName === 'A' && b.closest('p,li,td')) || !shown(b)) continue;
                 const label = (b.getAttribute('aria-label') || '').trim(), said = wordsOf(b);
                 const whole = /\b(?:artifact|canvas|immersive)\b|^preview contents$/i.test(label) && said.length > 2 && said.length <= 160 && !/^(?:open|view|preview|close)\b.{0,12}$/i.test(said);
@@ -446,6 +548,7 @@ object JsOrchestratorEngine {
                 if (/^(SCRIPT|STYLE|MAT-ICON|TEMPLATE|INPUT|TEXTAREA|SELECT)$/.test(tag)) return tag === 'INPUT' && n.type === 'checkbox' ? (n.checked ? '☑ ' : '☐ ') : '';
                 if (n !== root && (hidden(n) || icon(n))) return '';
                 if (writings.has(n)) return writing(writings.get(n));
+                if (files.has(n)) return '\n\n<LimeFile name="' + esc(files.get(n).name) + '"/>\n\n';
                 if (apps.has(n)) return '\n\n<LimeApp title="' + esc(apps.get(n)) + '"/>\n\n';
                 if (forms.has(n)) { forms.delete(n); const t = form(n); forms.set(n, true); return t; }
                 if (n.matches('.katex,.katex-display,.math-block,.math-inline,math')) return formula(n);
@@ -1105,6 +1208,16 @@ object JsOrchestratorEngine {
                         }
                     }
 
+                    // So can a file.
+                    if (last && idx !== 3) {
+                        const turn = last.closest('model-response, [data-test-id="model-response"], [data-turn="assistant"], [data-message-author-role="assistant"], [data-test-render-count]');
+                        const attr = t => t.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                        if (turn && turn !== last) for (const [e, f] of limeFiles(turn)) {
+                            if (last.contains(e) || latestText.includes('<LimeFile name="' + attr(f.name) + '"')) continue;
+                            latestText += '\n\n<LimeFile name="' + attr(f.name) + '"/>';
+                        }
+                    }
+
                     // The site may have been renamed. The answer is then what comes after the message.
                     // Not for Gemini: its page text around the answer is buttons and notices.
                     const editor = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).filter(e => !(last && last.contains(e))).pop();
@@ -1401,6 +1514,178 @@ object JsOrchestratorEngine {
 
     fun buildReadPictureJs(id: String, from: Int, to: Int): String =
         "((window.__limePics || {})[${JSONObject.quote(id)}] || { data: '' }).data.slice($from, $to)"
+
+    /**
+     * Presses the button of the file [name] in an answer and takes the file. NONE means that the page
+     * does not show it (yet). "link" is where the app has to load it, otherwise the page has the data.
+     */
+    fun buildGrabFileJs(name: String, run: String): String {
+        val textJson = JSONObject.quote(name)
+        val runJson = JSONObject.quote(run)
+        return """
+            (function() {
+                $TO_MARKDOWN_JS
+                if (window.__limeOld) return JSON.stringify({ state: 'NONE' });
+                const name = $textJson, run = $runJson;
+                let job = window.__limeFile;
+                if (!job || job.run !== run) {
+                    // The newest file with this name.
+                    const el = Array.from(limeFiles(document.querySelector('main') || document.body).entries()).filter(f => f[1].name === name).pop();
+                    if (!el) return JSON.stringify({ state: 'NONE' });
+                    toMarkdown(document.createElement('p'));
+                    job = window.__limeFile = { run: run, state: 'RUNNING', data: '', link: '', type: '', name: name };
+                    const S = window.__limeSave;
+                    const read = blob => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(String(f.result).split(',')[1] || ''); f.onerror = no; f.readAsDataURL(blob); });
+                    const keep = async blob => { if (!blob || !blob.size || blob.size > 60e6) return false; job.type = blob.type; job.data = await read(blob); return true; };
+                    const button = el[1].button;
+                    (async () => {
+                        button.scrollIntoView({ block: 'center' });
+                        await S.press(button, async f => {
+                            if (f.blob) return await keep(f.blob) ? 'DONE' : '';
+                            if (/^(blob|data):/.test(f.url)) { try { return await keep(await (await fetch(f.url)).blob()) ? 'DONE' : ''; } catch (e) { return ''; } }
+                            if (/^https:/.test(f.url)) { job.link = f.url; return 'DONE'; }
+                        }, 25, () => job.stop);
+                        if (!job.data && !job.link && /^https:/.test(button.href || '')) job.link = button.href;
+                    })().then(() => { job.state = job.data || job.link ? 'OK' : 'FAILED'; }, () => { job.state = 'FAILED'; });
+                }
+                return JSON.stringify({ state: job.state, size: job.data.length, link: job.link, type: job.type });
+            })();
+        """.trimIndent()
+    }
+
+    fun buildReadFileJs(from: Int, to: Int): String = "((window.__limeFile || { data: '' }).data.slice($from, $to))"
+
+    /**
+     * Makes a big PNG of the page in the preview: all of it, or only the design on it. The result is
+     * in window.__limeSnap. Without [wholePage] it only says how big the design is.
+     */
+    fun buildSnapJs(wholePage: Boolean?, name: String): String {
+        val nameJson = JSONObject.quote(name)
+        return """
+            (async function() {
+                const whole = $wholePage;
+                const seen = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 1 && r.height > 1; };
+                const own = e => { const s = getComputedStyle(e); return s.backgroundImage !== 'none' || !/^(transparent|rgba\(\d+, \d+, \d+, 0\))$/.test(s.backgroundColor) || s.boxShadow !== 'none' || parseFloat(s.borderTopWidth) > 0; };
+                const parts = e => Array.from(e.children).filter(c => !/^(SCRIPT|STYLE|LINK|TEMPLATE|NOSCRIPT)$/i.test(c.tagName) && seen(c));
+                const words = e => Array.from(e.childNodes).some(n => n.nodeType === 3 && n.data.trim());
+                /** The one thing that the page is about, such as a banner, or the page itself. */
+                const design = () => {
+                    let e = document.body;
+                    while (parts(e).length === 1 && !words(e) && !(e !== document.body && own(e))) e = parts(e)[0];
+                    const r = e.getBoundingClientRect();
+                    return r.width >= 60 && r.height >= 40 && !e.closest('svg') ? e : e.closest('svg') ? e.closest('svg') : document.body;
+                };
+                const page = document.documentElement, one = design();
+                if (whole === null) {
+                    const r = one.getBoundingClientRect();
+                    return { state: 'OK', design: one !== document.body && (r.width < page.scrollWidth * 0.97 || r.height < page.scrollHeight * 0.97) ? Math.round(r.width) + ' × ' + Math.round(r.height) : '' };
+                }
+                const el = whole ? document.body : one;
+                const data = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob); });
+                const got = new Map();
+                const inline = u => {
+                    if (/^data:/.test(u)) return Promise.resolve(u);
+                    if (!got.has(u)) got.set(u, fetch(u, { signal: AbortSignal.timeout(12000) }).then(r => r.ok ? r.blob() : Promise.reject()).then(data).catch(() => ''));
+                    return got.get(u);
+                };
+                const inCss = async (css, base) => {
+                    for (const m of Array.from(css.matchAll(/url\((["']?)(.*?)\1\)/g))) {
+                        if (/^(data:|#)/.test(m[2])) continue;
+                        let u; try { u = new URL(m[2], base || document.baseURI).href; } catch (e) { continue; }
+                        css = css.split(m[0]).join('url("' + await inline(u) + '")');
+                    }
+                    return css;
+                };
+                await document.fonts.ready;
+                const used = new Set();
+                const jobs = [], extra = [];
+                let n = 0;
+                const styled = (from, to) => {
+                    const s = getComputedStyle(from);
+                    let css = '';
+                    for (const k of s) if (!/^(?:transition|animation|-webkit-locale|cursor|will-change|user-select)/.test(k)) css += k + ':' + s.getPropertyValue(k) + ';';
+                    css += 'animation:none;transition:none;';
+                    s.fontFamily.split(',').forEach(f => used.add(f.trim().replace(/^["']|["']$/g, '').toLowerCase()));
+                    if (/url\(/.test(css)) jobs.push(inCss(css).then(c => to.setAttribute('style', c)));
+                    else to.setAttribute('style', css);
+                    for (const p of ['::before', '::after']) {
+                        const q = getComputedStyle(from, p);
+                        if (!q.content || q.content === 'none' || q.content === 'normal') continue;
+                        const name = 'lime' + n++; to.classList.add(name);
+                        let rule = ''; for (const k of q) if (!/^(?:transition|animation)/.test(k)) rule += k + ':' + q.getPropertyValue(k) + ';';
+                        jobs.push(inCss(rule).then(c => extra.push('.' + name + p + '{' + c + '}')));
+                    }
+                };
+                const copy = from => {
+                    const tag = from.tagName.toUpperCase();
+                    if (/^(SCRIPT|NOSCRIPT|LINK|TEMPLATE|STYLE|IFRAME)$/.test(tag) && !from.closest('svg')) return null;
+                    let to;
+                    if (tag === 'CANVAS' || tag === 'VIDEO') {
+                        to = document.createElement('img');
+                        try {
+                            let c = from;
+                            if (tag === 'VIDEO') { c = document.createElement('canvas'); c.width = from.videoWidth; c.height = from.videoHeight; c.getContext('2d').drawImage(from, 0, 0); }
+                            to.src = c.toDataURL('image/png');
+                        } catch (e) {}
+                    } else to = from.cloneNode(false);
+                    styled(from, to);
+                    if (tag === 'IMG') { to.removeAttribute('srcset'); to.removeAttribute('loading'); jobs.push(inline(from.currentSrc || from.src).then(u => { to.src = u; })); }
+                    if (tag === 'IMAGE') { const u = from.getAttribute('href') || from.getAttribute('xlink:href'); if (u && !/^data:/.test(u)) jobs.push(inline(new URL(u, document.baseURI).href).then(x => to.setAttribute('href', x))); }
+                    if (tag === 'INPUT') to.setAttribute('value', from.value);
+                    if (tag === 'TEXTAREA') { to.textContent = from.value; return to; }
+                    for (const c of from.childNodes) {
+                        if (c.nodeType === 3) to.appendChild(document.createTextNode(c.data));
+                        else if (c.nodeType === 1) { const k = copy(c); if (k) to.appendChild(k); }
+                    }
+                    return to;
+                };
+                const r = el.getBoundingClientRect();
+                const w = Math.ceil(whole ? Math.max(page.scrollWidth, r.width) : r.width), h = Math.ceil(whole ? Math.max(page.scrollHeight, r.height) : r.height);
+                const body = copy(el);
+                // It stands alone now, so its place on the page has to go.
+                body.style.margin = whole ? getComputedStyle(el).margin : '0';
+                if (!whole) for (const k of ['position', 'left', 'top', 'right', 'bottom', 'transform', 'inset']) body.style.setProperty(k, k === 'position' ? 'relative' : k === 'transform' ? 'none' : 'auto');
+                if (!whole) { body.style.boxSizing = 'border-box'; body.style.width = r.width + 'px'; body.style.height = r.height + 'px'; }
+                // Letters of the web have to go along.
+                const faces = [];
+                const sheets = async (list, base) => {
+                    for (const rule of list) {
+                        if (rule.type === 5) { const f = rule.style.getPropertyValue('font-family').trim().replace(/^["']|["']$/g, '').toLowerCase(); if (used.has(f) && document.fonts.check('12px "' + f + '"')) faces.push(await inCss(rule.cssText, base)); }
+                        else if (rule.type === 3 && rule.styleSheet) await sheet(rule.styleSheet);
+                    }
+                };
+                const sheet = async s => {
+                    let rules = null;
+                    try { rules = s.cssRules; } catch (e) {
+                        try { const t = await (await fetch(s.href, { signal: AbortSignal.timeout(12000) })).text(); const x = new CSSStyleSheet(); x.replaceSync(t); rules = x.cssRules; } catch (f) {}
+                    }
+                    if (rules) await sheets(rules, s.href);
+                };
+                for (const s of document.styleSheets) await sheet(s);
+                await Promise.all(jobs);
+                const back = whole ? [getComputedStyle(page), getComputedStyle(document.body)].map(s => s.backgroundColor).find(c => !/^(transparent|rgba\(\d+, \d+, \d+, 0\))$/.test(c)) || '#fff' : '';
+                const box = document.createElement('div');
+                box.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+                box.setAttribute('style', 'margin:0;width:' + w + 'px;height:' + h + 'px;overflow:hidden;' + (back ? 'background:' + back : ''));
+                const css = document.createElement('style'); css.textContent = faces.join('\n') + extra.join('\n');
+                box.append(css, body);
+                const scale = Math.max(1, Math.min(3, 3000 / Math.max(w, h), Math.sqrt(16e6 / (w * h)), 8192 / Math.max(w, h)));
+                const least = Math.min(scale, Math.sqrt(24e6 / (w * h)));
+                const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w * least + '" height="' + h * least + '" viewBox="0 0 ' + w + ' ' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' + new XMLSerializer().serializeToString(box) + '</foreignObject></svg>';
+                const img = new Image();
+                img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ''));
+                await img.decode();
+                // The first drawing can come before the letters are there.
+                await new Promise(ok => setTimeout(ok, 200));
+                const c = document.createElement('canvas'); c.width = Math.round(w * least); c.height = Math.round(h * least);
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                const png = await new Promise(ok => c.toBlob(ok, 'image/png'));
+                if (!png) throw 0;
+                await window.__limeSendFile(png, $nameJson);
+                return { state: 'OK', size: c.width + ' × ' + c.height };
+            })().then(o => { window.__limeSnap = JSON.stringify(o); }, e => { window.__limeSnap = JSON.stringify({ state: 'FAILED', why: String(e).slice(0, 80) }); });
+        """.trimIndent()
+    }
 
     /**
      * Finds the video behind number [id]. "links" are its addresses. Only when there are none, or

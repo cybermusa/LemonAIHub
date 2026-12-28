@@ -393,6 +393,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         mainScope.cancel()
         chatAdapter.stopVideo()
+        preview?.close()
         TaskService.stop(this)
         pages.forEach { it.web?.destroy() }
         super.onDestroy()
@@ -465,6 +466,7 @@ class MainActivity : AppCompatActivity() {
         binding.drawerLayout.closeDrawers()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
         hideKeyboard()
+        catchDownloads(front[index])
     }
 
     private fun showSettingsLayer() {
@@ -623,11 +625,14 @@ class MainActivity : AppCompatActivity() {
         if (i == EngineConfigStore.IDX_EXTRA && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(wv, JsOrchestratorEngine.STAY_AWAKE_JS, setOf("https://muse.ai", "https://*.muse.ai"))
         }
+        watchFiles(wv) { engineLayerOpen && page.web === wv && wv.wasTouched }
         wv.webViewClient = engineClient(page)
         wv.webChromeClient = engineChromeClient(page)
         wv.setDownloadListener { url, userAgent, disposition, mimeType, _ ->
             // The app pressed the download button itself to get a picture in full size.
-            if (page.grabbing) page.grabbed = url else downloadFromPage(url, userAgent, disposition, mimeType)
+            if (page.grabbing) page.grabbed = url
+            else if (url.startsWith("blob:") || url.startsWith("data:")) fetchInPage(wv, url)
+            else downloadFromPage(url, userAgent, disposition, mimeType)
         }
         page.web = wv
         binding.webViewContainer.addView(wv, 0)
@@ -696,6 +701,7 @@ class MainActivity : AppCompatActivity() {
         override fun onPageFinished(view: WebView?, url: String?) {
             if (view == null || view !== page.web) return
             page.loading = false
+            if (engineLayerOpen) catchDownloads(page)
             if (page === front[page.engine]) {
                 checkEngine(page.engine, 1500)
                 // Fetched early, so the list is ready when the side menu opens.
@@ -1959,7 +1965,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Saves the pictures of an answer on the phone and puts their names into the text. */
     private suspend fun keepPictures(wv: WebView, text: String, prompt: String): String {
-        val withVideos = keepVideos(wv, text, prompt)
+        val withVideos = keepVideos(wv, keepFiles(wv, text), prompt)
         val ids = PAGE_PICTURE.findAll(withVideos).map { it.groupValues[2] }.distinct().toList()
         if (ids.isEmpty()) return withVideos
         setStepNote(if (ids.size == 1) "Loading a picture" else "Loading ${ids.size} pictures")
@@ -1972,6 +1978,241 @@ class MainActivity : AppCompatActivity() {
         return PAGE_PICTURE.replace(withVideos) { m ->
             saved[m.groupValues[2]]?.let { "![${m.groupValues[1]}](pic:$it${m.groupValues[3]})" }.orEmpty()
         }.trim()
+    }
+
+    /** Loads the files of an answer right away, because ChatGPT deletes them after a while. */
+    private suspend fun keepFiles(wv: WebView, text: String): String {
+        val names = PAGE_FILE.findAll(text).map { it.groupValues[1] }.distinct().toList()
+        if (names.isEmpty()) return text
+        setStepNote(if (names.size == 1) "Loading the file" else "Loading ${names.size} files")
+        val saved = mutableMapOf<String, String>()
+        withTimeoutOrNull(150_000) { names.take(MAX_PICTURES).forEach { name -> fileFrom(wv, nameOf(name), Videos.newId())?.let { saved[name] = it } } }
+        setStepNote("")
+        return PAGE_FILE.replace(text) { m -> saved[m.groupValues[1]]?.let { "<LimeFile name=\"${m.groupValues[1]}\" id=\"$it\"/>" } ?: m.value }
+    }
+
+    private fun nameOf(inText: String) = inText.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+    /** Presses the button of file [name] on the page and keeps what comes as number [id]. */
+    private suspend fun fileFrom(wv: WebView, name: String, id: String): String? {
+        val own = pages.firstOrNull { it.web === wv }
+        val run = UUID.randomUUID().toString()
+        own?.grabbed = ""
+        own?.grabbing = true
+        val state = try {
+            withTimeoutOrNull(40_000) {
+                var state: JSONObject
+                while (true) {
+                    state = evalJson(wv, JsOrchestratorEngine.buildGrabFileJs(name, run)) ?: JSONObject()
+                    // The app has what it needs when the page starts a download.
+                    if (state.optString("state") != "RUNNING" || own?.grabbed?.startsWith("https:") == true) break
+                    delay(250)
+                }
+                state
+            } ?: JSONObject()
+        } finally {
+            own?.grabbing = false
+            evalJs(wv, "(window.__limeFile || {}).stop = true")
+        }
+        readData(wv, state.optInt("size"), JsOrchestratorEngine::buildReadFileJs)?.let { bytes ->
+            return withContext(Dispatchers.IO) { Files.keep(applicationContext, bytes, id) }
+        }
+        val page = wv.url.orEmpty()
+        return withContext(Dispatchers.IO) {
+            listOf(own?.grabbed.orEmpty(), state.optString("link")).filter { it.startsWith("https:") }.distinct().firstNotNullOfOrNull { link ->
+                val bytes = Pictures.open(link, USER_AGENT, page, "*/*") { input, length ->
+                    if (length > Files.MAX_ONE) null else input.readAtMost(Files.MAX_ONE.toInt())
+                }
+                // A page instead of the file means that the link needs a sign-in or has ended.
+                val html = bytes != null && Files.extension(name) !in setOf("html", "htm") && String(bytes, 0, minOf(bytes.size, 60), Charsets.ISO_8859_1).trimStart().let { it.startsWith("<!doctype html", true) || it.startsWith("<html", true) }
+                if (bytes == null || html) null else Files.keep(applicationContext, bytes, id)
+            }
+        }
+    }
+
+    private fun java.io.InputStream.readAtMost(most: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) return out.toByteArray()
+            out.write(buffer, 0, n)
+            if (out.size() > most) return null
+        }
+    }
+
+    /** Opens file [f] of an answer of [engine], or saves it on the phone. Loads it from the chat at the AI first if it has to. */
+    private fun useFile(f: MarkdownText.Attachment, engine: Int, save: Boolean) {
+        Files.file(this, f.id)?.let {
+            it.setLastModified(System.currentTimeMillis())
+            return if (save) saveFile(it, f.name) else openFile(it, f.name)
+        }
+        if (engine !in 0 until ENGINE_COUNT) return toast("This file is not in the app any more")
+        val session = currentSession
+        val name = engines[engine].name
+        if (runOf(session)?.quiet == false) return toast("Open it when this answer is done")
+        val id = f.id.ifEmpty { Videos.newId() }
+        var job: Job? = null
+        val wait = MaterialAlertDialogBuilder(this).setTitle("Loading the file").setMessage("Getting it from $name")
+            .setNegativeButton("Cancel", null).setOnDismissListener { job?.cancel() }.show()
+        job = mainScope.launch {
+            val file = again { findFile(f.name, id) }
+            job = null
+            wait.dismiss()
+            if (file != null) {
+                if (f.id.isEmpty()) rememberFile(session, f.name, id)
+                chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
+                if (save) saveFile(file, f.name) else openFile(file, f.name)
+            } else MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("The file could not be loaded")
+                .setMessage("$name did not give the file to the app. Open this chat on $name's own page and tap the file there, or ask $name to make it again.")
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Open $name") { _, _ ->
+                    showChatOn(frontPage(engine))
+                    showEngineLayer(engine)
+                }.show()
+        }
+    }
+
+    /** Writes the number of a file that was loaded later into its answer. */
+    private fun rememberFile(session: ChatSession, name: String, id: String) {
+        val at = session.messages.indexOfLast { m -> PAGE_FILE.findAll(m.text).any { nameOf(it.groupValues[1]) == name } }
+        val message = session.messages.getOrNull(at) ?: return
+        session.messages[at] = message.copy(text = PAGE_FILE.replace(message.text) { m -> if (nameOf(m.groupValues[1]) == name) "<LimeFile name=\"${m.groupValues[1]}\" id=\"$id\"/>" else m.value })
+        if (session === currentSession) chatMessages.indexOfFirst { it.id == message.id }.takeIf { it >= 0 }?.let { chatMessages[it] = session.messages[at] }
+        saveSessions()
+    }
+
+    private suspend fun findFile(name: String, id: String): File? {
+        val session = thisChat
+        val message = session.messages.lastOrNull { m -> ANY_FILE.findAll(m.text).any { nameOf(it.groupValues[1]) == name } } ?: return null
+        if (!knownAt(session, message.engine)) return null
+        val wv = readyPage(message.engine) ?: return null
+        repeat(12) {
+            delay(900)
+            fileFrom(wv, name, id)?.let { return Files.file(applicationContext, it) }
+        }
+        return null
+    }
+
+    /** True when the app knows where [session] is at [engine]. */
+    private fun knownAt(session: ChatSession, engine: Int): Boolean {
+        val muse = EngineConfigStore.IDX_EXTRA
+        return engine in 0 until ENGINE_COUNT &&
+            if (engine == muse) page(muse)?.museShows == session.id || (museHas(session) && !pageOf(muse).endsWith(MUSE_ASIDE)) else accountIdOf(session, engine) != null
+    }
+
+    private fun saveFile(file: File, name: String) {
+        mainScope.launch {
+            val done = withContext(Dispatchers.IO) { Files.saveToPhone(applicationContext, file, Files.safeName(name)) }
+            if (done != null) Toast.makeText(this@MainActivity, done, Toast.LENGTH_LONG).show() else share(file, Files.typeOf(name), Files.safeName(name))
+        }
+    }
+
+    private fun openFile(file: File, name: String) {
+        val ending = Files.extension(name)
+        if (ending in READABLE && file.length() < 2_000_000) {
+            mainScope.launch {
+                val text = withContext(Dispatchers.IO) { file.readText() }
+                openCode(MarkdownText.Code(ending, name, text), emptyList(), Files.safeName(name))
+            }
+            return
+        }
+        val safe = Files.safeName(name)
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.getUriForFile(this, "$packageName.fileprovider", file, safe), Files.typeOf(name))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(view)
+        } catch (_: ActivityNotFoundException) {
+            toast("No app on this phone opens ${ending.uppercase(Locale.US)} files")
+            share(file, Files.typeOf(name), safe)
+        }
+    }
+
+    // ---------------------------------------------------------------- the code of an answer on a screen of its own
+
+    private var preview: PreviewScreen? = null
+
+    private fun openCode(code: MarkdownText.Code, others: List<MarkdownText.Code>, name: String) {
+        preview?.close()
+        hideKeyboard()
+        preview = PreviewScreen(this, code, others, name, !shownInNightMode, previewHost)
+    }
+
+    private val previewHost = object : PreviewScreen.Host {
+        override fun watch(web: AwakeWebView, wanted: () -> Boolean) = watchFiles(web, wanted)
+
+        override fun copy(text: String) {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(ClipData.newPlainText("LimeAI", text))
+            toast("Copied")
+        }
+
+        private fun use(name: String, text: String, then: (File) -> Unit) {
+            mainScope.launch {
+                val file = withContext(Dispatchers.IO) {
+                    try {
+                        File(File(cacheDir, "work").apply { mkdirs() }, "code").apply { writeText(text) }
+                    } catch (_: java.io.IOException) {
+                        null
+                    }
+                }
+                if (file == null) toast("The phone has no room for $name") else then(file)
+            }
+        }
+
+        override fun saveCode(name: String, text: String) = use(name, text) { saveFile(it, name) }
+        override fun shareCode(name: String, text: String) = use(name, text) { share(it, Files.typeOf(name), name) }
+
+        override fun pickFiles(callback: ValueCallback<Array<Uri>>): Boolean {
+            pendingWebFileCallback?.onReceiveValue(null)
+            pendingWebFileCallback = callback
+            return try {
+                webViewFilePickerLauncher.launch(filePickerIntent())
+                true
+            } catch (_: ActivityNotFoundException) {
+                pendingWebFileCallback = null
+                false
+            }
+        }
+
+        override fun say(text: String) = toast(text)
+
+        override fun closed() {
+            preview = null
+        }
+    }
+
+    // ---------------------------------------------------------------- files that a page makes itself
+
+    private val inbox by lazy { Files.Inbox(File(cacheDir, "pages")) }
+    private val inboxThread = Dispatchers.IO.limitedParallelism(1)
+
+    /** Takes the files that a page or an app inside it makes, such as a PNG. A WebView cannot download those. [wanted] tells if a person asked for them. */
+    private fun watchFiles(wv: AwakeWebView, wanted: () -> Boolean) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        WebViewCompat.addWebMessageListener(wv, "limeFiles", setOf("*")) { _, message, _, _, _ ->
+            if (wanted()) message.data?.let(::receivePart)
+        }
+        WebViewCompat.addDocumentStartJavaScript(wv, JsOrchestratorEngine.CATCH_FILES_JS, setOf("*"))
+    }
+
+    private fun receivePart(part: String) {
+        mainScope.launch {
+            val got = withContext(inboxThread) { inbox.take(part) } ?: return@launch
+            val done = withContext(Dispatchers.IO) { Files.saveToPhone(applicationContext, got.file, got.name, got.type) }
+            if (done == null) return@launch share(got.file, Files.typeOf(got.name, got.type), got.name)
+            Toast.makeText(this@MainActivity, done, Toast.LENGTH_LONG).show()
+            withContext(Dispatchers.IO) { got.file.delete() }
+        }
+    }
+
+    private fun catchDownloads(page: Page?) {
+        if (page?.engine == EngineConfigStore.IDX_CHATGPT || page?.run != null) return
+        page?.web?.evaluateJavascript("window.__limeCatch && window.__limeCatch()", null)
+    }
+
+    private fun fetchInPage(wv: WebView, url: String) {
+        wv.evaluateJavascript("window.__limeFetchFile ? (window.__limeFetchFile(${JSONObject.quote(url)}, ''), 'OK') : 'NO'") { if (it != "\"OK\"") toast("This file can't be downloaded here") }
     }
 
     /** Loads the videos of an answer right away, because their links stop working after a while. */
@@ -2041,15 +2282,21 @@ class MainActivity : AppCompatActivity() {
 
     /** Opens the chat of video [name] at its AI and takes the video from there once more, because links end after some days. */
     private suspend fun videoAgain(name: String, onPart: (Int) -> Unit): File? {
-        val session = currentSession
-        if (runOf(session)?.quiet == false) {
+        if (runOf(currentSession)?.quiet == false) {
             Videos.why[name] = "an answer is on its way"
             return null
         }
+        return again { findVideo(name, onPart) }
+    }
+
+    /** Does [work] in the open chat without showing it as an answer. */
+    private suspend fun again(work: suspend () -> File?): File? {
+        val session = currentSession
+        if (runOf(session)?.quiet == false) return null
         val done = CompletableDeferred<File?>()
         launchTask(quiet = true) {
             try {
-                done.complete(findVideo(name, onPart))
+                done.complete(work())
             } finally {
                 done.complete(null)
             }
@@ -2073,8 +2320,7 @@ class MainActivity : AppCompatActivity() {
         val message = session.messages.getOrNull(at) ?: return no("no chat")
         val engine = message.engine
         if (engine !in 0 until ENGINE_COUNT) return no("no chat")
-        val known = if (engine == muse) page(muse)?.museShows == session.id || (museHas(session) && !pageOf(muse).endsWith(MUSE_ASIDE)) else accountIdOf(session, engine) != null
-        if (!known) return no("chat has no address")
+        if (!knownAt(session, engine)) return no("chat has no address")
         // Only Muse shows which answer belongs to which message.
         if (engine != muse && session.messages.drop(at + 1).any { it.engine == engine }) return no("older answer")
         val wv = readyPage(engine) ?: return no("page did not open")
@@ -2123,11 +2369,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Reads what the page has got for number [id], piece by piece. */
-    private suspend fun dataFrom(wv: WebView, id: String, size: Int): ByteArray? {
+    private suspend fun dataFrom(wv: WebView, id: String, size: Int): ByteArray? =
+        readData(wv, size) { from, to -> JsOrchestratorEngine.buildReadPictureJs(id, from, to) }
+
+    private suspend fun readData(wv: WebView, size: Int, script: (Int, Int) -> String): ByteArray? {
         if (size <= 0) return null
         val data = StringBuilder(size)
         while (data.length < size) {
-            val part = JSONTokener(evalJs(wv, JsOrchestratorEngine.buildReadPictureJs(id, data.length, data.length + 512 * 1024))).nextValue() as? String
+            val part = JSONTokener(evalJs(wv, script(data.length, data.length + 512 * 1024))).nextValue() as? String
             if (part.isNullOrEmpty()) return null
             data.append(part)
         }
@@ -2313,6 +2562,8 @@ class MainActivity : AppCompatActivity() {
             onPicture = ::showPicture,
             onOpenSite = { showEngineLayer(it) },
             onOpenApp = ::openApp,
+            onOpenCode = { code, others -> openCode(code, others, Preview.nameOf(code)) },
+            onFile = ::useFile,
             onLiveDrawn = { if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() } },
             onSavePicture = ::savePicture,
             videoHost = videoHost,
@@ -2337,6 +2588,7 @@ class MainActivity : AppCompatActivity() {
         mainScope.launch(Dispatchers.IO) {
             Pictures.prune(applicationContext, texts.asSequence())
             Videos.prune(applicationContext, texts.asSequence())
+            Files.prune(applicationContext, texts.asSequence())
             if (runs.isEmpty()) File(cacheDir, "work").deleteRecursively()
             listOf("camera", "updates").flatMap { File(cacheDir, it).listFiles().orEmpty().toList() }.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
             withContext(Dispatchers.Main) { tidyStorage() }
@@ -2835,8 +3087,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun shareVideo(file: File) = share(file, Videos.typeOf(file))
 
-    private fun share(file: File, type: String) {
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    private fun share(file: File, type: String, name: String = file.name) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file, name)
         val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri("", uri)
@@ -3364,9 +3616,9 @@ class MainActivity : AppCompatActivity() {
             MaterialAlertDialogBuilder(this@MainActivity)
                 .setTitle("Storage")
                 .setMessage(
-                    "Pictures: ${Storage.text(use.pictures)}\nVideos: ${Storage.text(use.videos)}\nZIP files: ${Storage.text(use.zips)}\n" +
+                    "Pictures: ${Storage.text(use.pictures)}\nVideos: ${Storage.text(use.videos)}\nZIP files: ${Storage.text(use.zips)}\nFiles from answers: ${Storage.text(use.files)}\n" +
                         "Chats: ${Storage.text(use.chats)}\nThe pages of the AIs: ${Storage.text(use.sites)}\n\n" +
-                        "Pictures, videos and ZIP files together stay below ${Storage.text(Storage.LIMIT)}. After that the oldest pictures get smaller, " +
+                        "Pictures, videos, ZIP files and other files together stay below ${Storage.text(Storage.LIMIT)}. After that the oldest pictures get smaller, " +
                         "and the oldest videos and ZIP copies in the app are deleted. The text of your chats, your gallery and Downloads are never touched."
                 )
                 .setNegativeButton("Close", null)
@@ -3378,7 +3630,7 @@ class MainActivity : AppCompatActivity() {
     private fun freeSpace(before: Storage.Use) {
         MaterialAlertDialogBuilder(this)
             .setTitle("Free up space now?")
-            .setMessage("All pictures in the app get smaller, and videos and ZIP copies in the app are deleted. Download what you want to keep in full size first. Your chats and sign-ins stay.")
+            .setMessage("All pictures in the app get smaller, and videos, ZIP copies and files from answers in the app are deleted. Download what you want to keep in full size first. Your chats and sign-ins stay.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Free up") { _, _ ->
                 pages.firstNotNullOfOrNull { it.web }?.clearCache(true)
@@ -3959,6 +4211,11 @@ class MainActivity : AppCompatActivity() {
         /** A picture as the page script writes it, with the size at the end. */
         val PAGE_PICTURE = Regex("!\\[([^\\]\\n]*)]\\(lime:(\\d+)( \"\\d+x\\d+\")?\\)")
         val IN_VIDEO = Regex("\\(vid:([0-9a-f]{40})")
+        /** A file that is still at the AI, and any file. The name is written like in a page. */
+        val PAGE_FILE = Regex("<LimeFile name=\"([^\"\\n]*)\"/>")
+        val ANY_FILE = Regex("<LimeFile name=\"([^\"\\n]*)\"")
+        /** Files that the app shows itself. */
+        val READABLE = setOf("html", "htm", "svg", "md", "markdown", "csv", "tsv", "txt", "json", "xml", "js", "jsx", "ts", "tsx", "css", "py", "sql", "yaml", "yml", "mmd", "srt", "vtt", "kt", "java")
         val PAGE_VIDEO = Regex("!\\[([^\\]\\n]*)]\\(film:(\\d+)( \"\\d+x\\d+\")?\\)")
         /** Shown when a video cannot be brought here. */
         const val ELSEWHERE = "\n\n<LimeFrame/>\n\n"

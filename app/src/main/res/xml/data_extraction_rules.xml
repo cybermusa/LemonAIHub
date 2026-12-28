@@ -5,6 +5,7 @@
         <exclude domain="sharedpref" path="limeai_github_prefs.xml" />
         <exclude domain="file" path="pictures/" />
         <exclude domain="file" path="videos/" />
+        <exclude domain="file" path="files/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="limeai_github_prefs.xml" />

@@ -14,8 +14,8 @@ object Storage {
     /** Sides of a picture that had to get smaller, and how many bytes are small enough. */
     private val steps = listOf(2048 to 900_000L, 1440 to 380_000L)
 
-    data class Use(val pictures: Long, val videos: Long, val zips: Long, val sites: Long, val chats: Long) {
-        val media get() = pictures + videos + zips
+    data class Use(val pictures: Long, val videos: Long, val zips: Long, val files: Long, val sites: Long, val chats: Long) {
+        val media get() = pictures + videos + zips + files
     }
 
     private fun pictures(context: Context) = Pictures.dir(context).listFiles().orEmpty().toList()
@@ -23,13 +23,15 @@ object Storage {
     private fun zips(context: Context) =
         File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "LimeAI").listFiles().orEmpty().toList()
 
+    private fun files(context: Context) = Files.dir(context).listFiles().orEmpty().toList()
+
     private fun sizeOf(file: File): Long = file.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
 
     fun measure(context: Context): Use {
         val videos = videos(context).sumOf { it.length() }
         val web = context.dataDir.listFiles { f -> f.name.startsWith("app_webview") }.orEmpty().sumOf(::sizeOf)
         return Use(
-            pictures(context).sumOf { it.length() }, videos, zips(context).sumOf { it.length() },
+            pictures(context).sumOf { it.length() }, videos, zips(context).sumOf { it.length() }, files(context).sumOf { it.length() },
             web + sizeOf(context.cacheDir),
             context.filesDir.listFiles { f -> f.isFile }.orEmpty().sumOf { it.length() }
         )
@@ -38,13 +40,15 @@ object Storage {
     /**
      * Makes room until everything fits into [limit], the oldest first: pictures get smaller, and
      * videos and ZIP files go. Of the ZIP files only those in [spare] go, because the others are nowhere else.
+     * Files that an AI made only go when all that is not enough.
      */
     @Synchronized
     fun tidy(context: Context, spare: Set<String>, limit: Long = LIMIT, keep: File? = null) {
         val pictures = pictures(context)
         val videos = videos(context)
         val zips = zips(context)
-        var total = (pictures + videos + zips).sumOf { it.length() }
+        val files = files(context)
+        var total = (pictures + videos + zips + files).sumOf { it.length() }
         if (total <= limit) return
         val gone = videos.filter { it != keep && it.extension != "part" } + zips.filter { it.path in spare }
         for (step in steps.indices) {
@@ -56,6 +60,11 @@ object Storage {
                 if (f in gone) f.delete() else shrink(f, side)
                 total -= was - f.length()
             }
+        }
+        for (f in files.filter { it != keep && it.extension != "part" }.sortedBy { it.lastModified() }) {
+            if (total <= limit) return
+            total -= f.length()
+            f.delete()
         }
     }
 
