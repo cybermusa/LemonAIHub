@@ -52,6 +52,21 @@
         android:textColor="@color/ink"
         android:textSize="16.500sp"
         android:drawableStart="@drawable/ic_file"/>
+    <TextView
+        android:id="@+id/addPrompts"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:drawablePadding="18dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:text="Saved prompts"
+        android:textColor="@color/ink"
+        android:textSize="16.500sp"
+        android:drawableStart="@drawable/ic_prompts"/>
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"

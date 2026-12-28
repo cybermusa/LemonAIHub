@@ -28,7 +28,6 @@
             android:background="@drawable/bg_bubble_user"
             android:paddingHorizontal="18dp"
             android:paddingVertical="11dp"
-            android:textIsSelectable="true"
             android:lineSpacingMultiplier="1.15"/>
     </LinearLayout>
     <TextView
@@ -169,6 +168,29 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Try again"
                 android:scaleType="center"/>
+            <ImageButton
+                android:id="@+id/btnMoreMsg"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:src="@drawable/ic_dots"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="More"
+                android:scaleType="center"/>
+            <TextView
+                android:id="@+id/btnStopReading"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Stop reading"
+                android:textSize="13sp"
+                android:textColor="@color/ink"
+                app:fontFamily="@font/geist_medium"
+                android:background="@drawable/bg_outline_pill"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="7dp"
+                android:layout_marginStart="4dp"
+                android:visibility="gone"
+                android:clickable="true"
+                android:focusable="true"/>
             <TextView
                 android:id="@+id/btnPushZip"
                 android:layout_width="wrap_content"

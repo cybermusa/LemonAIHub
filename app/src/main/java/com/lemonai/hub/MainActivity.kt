@@ -311,6 +311,8 @@ class MainActivity : AppCompatActivity() {
         setupEngineLayer()
         setupSettingsLayer()
         setupBackNavigation()
+        network.registerDefaultNetworkCallback(networkWatch)
+        showOffline()
         for (i in 0 until ENGINE_COUNT) front[i] = newPage(i)
         selectEngineTab(if (settings.mode == MODE_TEAM) 0 else settings.mode)
         renderMode()
@@ -382,10 +384,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openFrom(intent: Intent) {
+        takeShared(intent)
         val id = intent.getStringExtra(TaskService.CHAT) ?: return
         // Used once, or the chat would open again whenever the look of the app changes.
         intent.removeExtra(TaskService.CHAT)
         sessions.firstOrNull { it.id == id }?.let(::openChat)
+    }
+
+    /** Another app shares text, pictures or files. They wait in a new chat until the user sends them. */
+    private fun takeShared(intent: Intent) {
+        val text = intent.getStringExtra(ShareActivity.TEXT) ?: return
+        val files = extractUris(intent)
+        // Used once. The list of open apps starts the app with the same things again.
+        intent.removeExtra(ShareActivity.TEXT)
+        intent.clipData = null
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (text.isEmpty() && files.isEmpty()) return
+        startNewChat()
+        showChatLayer()
+        stagedAttachments.clear()
+        files.forEach { uri ->
+            try {
+                stagedAttachments.add(resolveFileMeta(uri))
+            } catch (_: RuntimeException) {
+                toast("One of the files cannot be read")
+            }
+        }
+        renderAttachmentChips()
+        setPrompt(text)
     }
 
     override fun onStop() {
@@ -404,6 +430,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         mainScope.cancel()
         chatAdapter.stopVideo()
+        reader.close()
+        network.unregisterNetworkCallback(networkWatch)
         preview?.close()
         webScreen?.close()
         TaskService.stop(this)
@@ -983,9 +1011,203 @@ class MainActivity : AppCompatActivity() {
         item(v.addCamera, ::takePhoto)
         item(v.addPhotos) { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
         item(v.addFiles) { chatFilePickerLauncher.launch(filePickerIntent()) }
+        item(v.addPrompts) { PromptSheet(this, settings, ::addToPrompt).show(binding.etPrompt.text.toString().trim()) }
         item(v.addConnectors, ::showConnectors)
         v.root.measure(View.MeasureSpec.makeMeasureSpec(dp(220), View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
         menu.showAsDropDown(binding.btnAttach, 0, -(v.root.measuredHeight + binding.btnAttach.height + dp(8)))
+    }
+
+    /** A saved prompt comes after what is typed already. */
+    private fun addToPrompt(text: String) {
+        val typed = binding.etPrompt.text?.toString().orEmpty().trimEnd()
+        setPrompt(if (typed.isEmpty()) text else "$typed\n$text")
+    }
+
+    private class MenuItem(val title: String, val icon: Int, val action: () -> Unit)
+
+    /** A small menu at [anchor], above it when there is more room. */
+    private fun showMenu(anchor: View, items: List<MenuItem>, atEnd: Boolean = false) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_popup)
+            clipToOutline = true
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val menu = PopupWindow(box, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply { elevation = dp(8).toFloat() }
+        items.forEach { item ->
+            val row = layoutInflater.inflate(R.layout.item_menu, box, false) as TextView
+            row.text = item.title
+            row.setCompoundDrawablesRelativeWithIntrinsicBounds(item.icon, 0, 0, 0)
+            // Some of them are white or grey at their other places.
+            androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(row, android.content.res.ColorStateList.valueOf(color(R.color.ink)))
+            row.setOnClickListener {
+                menu.dismiss()
+                item.action()
+            }
+            box.addView(row)
+        }
+        val high = items.size * dp(50) + dp(16)
+        val place = IntArray(2).also(anchor::getLocationInWindow)
+        val up = place[1] - high - dp(4)
+        val down = place[1] + anchor.height + dp(4)
+        val room = binding.root.height - dp(24)
+        // A long message can fill the screen. Then the menu stands on it.
+        val y = if (up >= dp(24)) up else if (down + high <= room) down else maxOf(dp(24), (room - high) / 2)
+        val x = if (atEnd) binding.root.width - dp(230 + 16) else place[0].coerceIn(dp(12), maxOf(dp(12), binding.root.width - dp(230 + 12)))
+        menu.showAtLocation(binding.root, android.view.Gravity.TOP or android.view.Gravity.START, x, y)
+    }
+
+    /** Under an answer. */
+    private fun answerMenu(anchor: View, msg: ChatMessage) {
+        val at = chatMessages.indexOfFirst { it.id == msg.id }
+        val question = chatMessages.take(maxOf(at, 0)).lastOrNull { it.isUser }
+        showMenu(anchor, listOfNotNull(
+            if (question != null) MenuItem("Ask another AI", R.drawable.ic_ask_other) { askAnother(question) } else null,
+            if (reader.reading == msg.id) MenuItem("Stop reading", R.drawable.ic_stop_video) { reader.stop() }
+            else MenuItem("Read aloud", R.drawable.ic_sound) { readAloud(msg) },
+            MenuItem("Save as PDF", R.drawable.ic_file) { savePaper(msg, "pdf") },
+            MenuItem("Save as Word", R.drawable.ic_file) { savePaper(msg, "docx") }
+        ))
+    }
+
+    /** On a message of the user, after a long press. */
+    private fun questionMenu(anchor: View, msg: ChatMessage) = showMenu(anchor, listOf(
+        MenuItem("Edit and send again", R.drawable.ic_edit_small) { editAgain(msg) },
+        MenuItem("Copy", R.drawable.ic_copy) {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(ClipData.newPlainText("LimeAI", wordsOf(msg)))
+            toast("Copied")
+        },
+        MenuItem("Save as prompt", R.drawable.ic_prompts) {
+            val text = wordsOf(msg)
+            if (text.isEmpty()) return@MenuItem
+            settings.prompts = settings.prompts - text + text
+            toast("Saved. You find it in the + menu.")
+        }
+    ), atEnd = true)
+
+    private fun wordsOf(msg: ChatMessage) = msg.text.lastIndexOf(ChatAdapter.ATTACHED).let { if (it >= 0 && msg.text.endsWith("]")) msg.text.take(it) else msg.text }.trim()
+
+    /** The files that were sent with a message, as far as they are still in the app, and whether that is all of them. */
+    private fun filesOf(msg: ChatMessage): Pair<List<StagedAttachment>, Boolean> {
+        val cut = msg.text.lastIndexOf(ChatAdapter.ATTACHED).takeIf { it >= 0 && msg.text.endsWith("]") } ?: return emptyList<StagedAttachment>() to true
+        val names = msg.text.substring(cut + ChatAdapter.ATTACHED.length, msg.text.length - 1).split(", ")
+        val files = MarkdownText.parse(msg.media).flatMap { s ->
+            when (s) {
+                is MarkdownText.Gallery -> s.pictures.mapNotNull { p ->
+                    val file = if (p.video) Videos.file(this, p.id) else Pictures.file(this, p.id)
+                    file?.let { StagedAttachment(Uri.fromFile(it), p.alt, if (p.video) Videos.typeOf(it) else Pictures.typeOf(it)) }
+                }
+                is MarkdownText.Attachment -> listOfNotNull(Files.file(this, s.id)?.let { StagedAttachment(Uri.fromFile(it), s.name, Files.typeOf(s.name)) })
+                else -> emptyList()
+            }
+        }
+        // A name can have a comma of its own.
+        return files to (files.size >= names.size || files.joinToString(", ") { it.name } == names.joinToString(", "))
+    }
+
+    private fun editAgain(msg: ChatMessage) {
+        fun fill() {
+            val (files, all) = filesOf(msg)
+            stagedAttachments.clear()
+            stagedAttachments.addAll(files)
+            renderAttachmentChips()
+            setPrompt(wordsOf(msg))
+            if (!all) toast("Not all files are in the app any more. Attach them again.")
+        }
+        if (binding.etPrompt.text.isNullOrBlank() && stagedAttachments.isEmpty()) fill()
+        else MaterialAlertDialogBuilder(this)
+            .setTitle("Replace what you have typed?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Replace") { _, _ -> fill() }
+            .show()
+    }
+
+    /** The same question in a new chat with one of the other AIs. */
+    private fun askAnother(question: ChatMessage) {
+        val others = (0 until ENGINE_COUNT).filter { it != currentSession.mode }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Ask another AI")
+            .setItems(others.map { engines[it].name }.toTypedArray()) { _, which ->
+                if (!online()) return@setItems toast(NO_INTERNET)
+                val (files, all) = filesOf(question)
+                setMode(others[which])
+                if (all) sendToAi(wordsOf(question), files)
+                else {
+                    stagedAttachments.clear()
+                    stagedAttachments.addAll(files)
+                    renderAttachmentChips()
+                    setPrompt(wordsOf(question))
+                    toast("Not all files are in the app any more. Attach them again.")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private val reader by lazy {
+        Reader(this, object : Reader.Listener {
+            override fun onReading(id: Long?) {
+                chatAdapter.reading = id
+            }
+
+            override fun onNoVoice(language: String?) {
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(if (language == null) "This phone cannot read aloud" else "No $language voice")
+                    .setMessage("${if (language == null) "It has no speech service." else "Your phone has no $language voice yet."} You can add one in the text to speech settings of the phone.")
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Open settings") { _, _ ->
+                        try {
+                            startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                        } catch (_: ActivityNotFoundException) {
+                            toast("Look for text to speech in the settings of your phone")
+                        }
+                    }
+                    .show()
+            }
+        })
+    }
+
+    private fun readAloud(msg: ChatMessage) {
+        chatAdapter.pauseVideo()
+        reader.read(msg.id, msg.text)
+        if (reader.reading == null) toast("There is no text to read in this answer")
+    }
+
+    private fun savePaper(msg: ChatMessage, ending: String) {
+        val title = currentSession.title.lineSequence().first().trim().ifEmpty { "LimeAI answer" }.take(60)
+        mainScope.launch {
+            val file = File(File(cacheDir, "papers").apply { mkdirs() }, "answer.$ending")
+            val good = withContext(Dispatchers.IO) {
+                try {
+                    val blocks = Paper.blocks(applicationContext, msg.text)
+                    file.outputStream().use { if (ending == "pdf") Paper.pdf(applicationContext, blocks, it) else Paper.word(applicationContext, blocks, it) }
+                    true
+                } catch (_: java.io.IOException) {
+                    false
+                }
+            }
+            if (good) saveFile(file, "$title.$ending") else toast("The file could not be saved. The phone may be full.")
+        }
+    }
+
+    // ---------------------------------------------------------------- the internet
+
+    private val network by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+
+    /** Only when the phone has no connection at all. What a connection can do is not always told right. */
+    private fun online() = network.activeNetwork != null
+
+    private val networkWatch = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) = look()
+        override fun onLost(network: android.net.Network) = look()
+        // Changing from Wi-Fi to mobile data takes a moment.
+        private fun look() {
+            binding.root.postDelayed({ if (!isDestroyed) showOffline() }, 1500)
+        }
+    }
+
+    private fun showOffline() {
+        binding.tvOffline.isVisible = !online()
     }
 
     private fun takePhoto() {
@@ -1198,6 +1420,11 @@ class MainActivity : AppCompatActivity() {
         val prompt = binding.etPrompt.text?.toString()?.trim().orEmpty()
         val files = stagedAttachments.toList()
         if (prompt.isEmpty() && files.isEmpty()) return
+        // What is typed stays in the box.
+        if (!online()) {
+            showOffline()
+            return toast(NO_INTERNET)
+        }
         val wish = PushIntent.read(prompt)
         if (wish.refuses) currentSession.pushRepo = ""
         when {
@@ -1228,13 +1455,13 @@ class MainActivity : AppCompatActivity() {
             .filter { it.isNotEmpty() }.joinToString("\n\n")
         val message = ChatMessage(isUser = true, senderLabel = "You", text = shown)
         addMessage(message)
-        if (files.any(::isMedia)) showSentMedia(currentSession, message, files.filter(::isMedia))
+        if (files.isNotEmpty()) keepSentFiles(currentSession, message, files)
     }
 
     private fun isMedia(file: StagedAttachment) = file.mimeType.startsWith("image/") || file.mimeType.startsWith("video/")
 
-    /** Keeps the pictures and videos of a message in the app in full quality, and shows them in the chat. */
-    private fun showSentMedia(session: ChatSession, message: ChatMessage, files: List<StagedAttachment>) {
+    /** Keeps the files of a message in the app, to show the pictures and videos in the chat and to send all of it again. */
+    private fun keepSentFiles(session: ChatSession, message: ChatMessage, files: List<StagedAttachment>) {
         mainScope.launch {
             val media = withContext(Dispatchers.IO) {
                 files.mapNotNull { file ->
@@ -1244,7 +1471,11 @@ class MainActivity : AppCompatActivity() {
                         val length = contentResolver.openAssetFileDescriptor(file.uri, "r")?.use { it.length } ?: 0
                         if (length > Storage.LIMIT / 2) return@mapNotNull null
                         contentResolver.openInputStream(file.uri)?.use { input ->
-                            if (file.mimeType.startsWith("video/")) Videos.keepSent(applicationContext, input)?.let { (id, w, h) -> "![$name](vid:$id \"${w}x$h\")" }
+                            if (!isMedia(file)) {
+                                // Reading more than the app has memory for would end it.
+                                if (length > MAX_KEPT) null
+                                else Files.keep(applicationContext, input.readBytes())?.let { "<LimeFile name=\"${attribute(name)}\" id=\"$it\"/>" }
+                            } else if (file.mimeType.startsWith("video/")) Videos.keepSent(applicationContext, input)?.let { (id, w, h) -> "![$name](vid:$id \"${w}x$h\")" }
                             else Pictures.save(applicationContext, input.readBytes())?.let { id ->
                                 val (w, h) = Pictures.shape(applicationContext, id) ?: (0 to 0)
                                 "![$name](pic:$id \"${w}x$h\")"
@@ -1274,11 +1505,13 @@ class MainActivity : AppCompatActivity() {
     private fun redoLast() {
         if (busy()) return
         val last = currentSession.messages.lastOrNull { it.isUser } ?: return
-        if (last.text.contains(ChatAdapter.ATTACHED)) {
-            toast("Attach the files again to retry this message")
+        if (!online()) return toast(NO_INTERNET)
+        val (files, all) = filesOf(last)
+        if (!all) {
+            toast("Not all files are in the app any more. Attach them again.")
             return
         }
-        runTask(last.text, emptyList())
+        runTask(wordsOf(last), files)
     }
 
     private fun renderAttachmentChips() {
@@ -1918,7 +2151,7 @@ class MainActivity : AppCompatActivity() {
             if (got.ask.isNotEmpty()) return "${keepPictures(wv, whole, prompt)}\n\n${got.ask}".trim()
             val next = end.next.filter { it !in whole }
             val buttons = if (next.isEmpty()) "" else next.joinToString("", "\n\n<Elicitations>", "</Elicitations>") {
-                "<Elicitation label=\"${it.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")}\"/>"
+                "<Elicitation label=\"${attribute(it)}\"/>"
             }
             return keepPictures(wv, whole, prompt) + buttons
         } finally {
@@ -2012,6 +2245,8 @@ class MainActivity : AppCompatActivity() {
         setStepNote("")
         return PAGE_FILE.replace(text) { m -> saved[m.groupValues[1]]?.let { "<LimeFile name=\"${m.groupValues[1]}\" id=\"$it\"/>" } ?: m.value }
     }
+
+    private fun attribute(text: String) = text.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
     private fun nameOf(inText: String) = inText.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
@@ -2617,8 +2852,12 @@ class MainActivity : AppCompatActivity() {
             onLiveDrawn = { if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() } },
             onSavePicture = ::savePicture,
             videoHost = videoHost,
-            onWriteAnswer = { setPrompt("") }
+            onWriteAnswer = { setPrompt("") },
+            onMore = ::answerMenu,
+            onStopReading = { reader.stop() },
+            onHoldMessage = ::questionMenu
         )
+        chatAdapter.textSize = settings.textSize
         // The list would keep the last tapped text in view and jump back to it while a task runs.
         binding.rvChat.layoutManager = object : LinearLayoutManager(this) {
             override fun getFocusedChild(): View? = null
@@ -3749,11 +3988,13 @@ class MainActivity : AppCompatActivity() {
         }
         binding.rowVoice.setOnClickListener { chooseVoiceLanguage() }
         binding.rowStorage.setOnClickListener { showStorage() }
+        binding.rowTextSize.setOnClickListener { chooseTextSize() }
         binding.rowUrls.setOnClickListener { editUrls() }
     }
 
     private fun renderSettings() {
         styleSegments(themeTabs(), NIGHT_MODES.indexOf(settings.nightMode).coerceAtLeast(0))
+        binding.tvTextSize.text = TEXT_SIZES.minByOrNull { kotlin.math.abs(it.second - settings.textSize) }?.first
         val team = settings.mode == MODE_TEAM
         binding.radioTeam.setBackgroundResource(if (team) R.drawable.bg_radio_on else R.drawable.bg_radio_off)
         binding.radioSingle.setBackgroundResource(if (team) R.drawable.bg_radio_off else R.drawable.bg_radio_on)
@@ -3781,6 +4022,24 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(names, checked) { dialog, which ->
                 dialog.dismiss()
                 setMode(which)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun chooseTextSize() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Text size in chats")
+            .setSingleChoiceItems(TEXT_SIZES.map { it.first }.toTypedArray(), TEXT_SIZES.indexOfFirst { it.second == settings.textSize }) { dialog, which ->
+                dialog.dismiss()
+                settings.textSize = TEXT_SIZES[which].second
+                chatAdapter.textSize = settings.textSize
+                // New rows for everything, because the old ones have the old size.
+                binding.rvChat.adapter = null
+                binding.rvChat.recycledViewPool.clear()
+                binding.rvChat.adapter = chatAdapter
+                scrollToEnd()
+                renderSettings()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -4546,6 +4805,9 @@ class MainActivity : AppCompatActivity() {
         const val ELSEWHERE = "\n\n<LimeFrame/>\n\n"
         val VIDEO_WORDS = Regex("\\b(?:video|reel|clip|movie|animation|mp4)s?\\b|ভিডিও|রিল|ক্লিপ", RegexOption.IGNORE_CASE)
         const val CHATS_SHOWN = 15
+        const val NO_INTERNET = "There is no internet. Your message was not sent."
+        const val MAX_KEPT = 30L * 1024 * 1024
+        val TEXT_SIZES = listOf("Small" to 0.88f, "Normal" to 1f, "Large" to 1.15f, "Very large" to 1.32f)
         const val MAX_ROUNDS = 3
         const val ACCOUNT_CHATS = 12
         /** The AIs whose chats can be listed and deleted from here. */

@@ -9,6 +9,7 @@ import android.text.Spannable
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
 import android.text.style.URLSpan
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -72,7 +73,10 @@ class ChatAdapter(
     private val onLiveDrawn: () -> Unit,
     private val onSavePicture: (String) -> Unit,
     private val videoHost: VideoCard.Host,
-    private val onWriteAnswer: () -> Unit
+    private val onWriteAnswer: () -> Unit,
+    private val onMore: (View, ChatMessage) -> Unit,
+    private val onStopReading: () -> Unit,
+    private val onHoldMessage: (View, ChatMessage) -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private class MessageHolder(val b: ItemChatMessageBinding) : RecyclerView.ViewHolder(b.root)
@@ -148,6 +152,17 @@ class ChatAdapter(
         }
     }
 
+    /** How big the text is, compared to the rest of the app. The caller sets the list again after a change. */
+    var textSize = 1f
+
+    /** The answer that is read aloud now. */
+    var reading: Long? = null
+        set(value) {
+            val rows = listOf(field, value).mapNotNull { id -> items.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+            field = value
+            rows.distinct().forEach(::notifyItemChanged)
+        }
+
     private val expanded = mutableSetOf<Long>()
     /** Answers whose steps are open, and whether those of the answer in progress are. */
     private val stepsOpen = mutableSetOf<Long>()
@@ -214,7 +229,15 @@ class ChatAdapter(
     override fun getItemViewType(position: Int): Int = if (position < items.size) 0 else if (live == null) 1 else 2
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-        val inflater = LayoutInflater.from(parent.context)
+        val normal = parent.context
+        // The whole configuration goes along, because it also says whether the app is dark.
+        // The theme is made again, because the one of the screen would measure text in its own way.
+        val inflater = LayoutInflater.from(
+            if (textSize == 1f) normal
+            else ContextThemeWrapper(normal, R.style.Theme_LimeAI).apply {
+                applyOverrideConfiguration(android.content.res.Configuration(normal.resources.configuration).apply { fontScale *= textSize })
+            }
+        )
         return when (viewType) {
             0 -> MessageHolder(ItemChatMessageBinding.inflate(inflater, parent, false))
             1 -> ProgressHolder(ItemProgressBinding.inflate(inflater, parent, false))
@@ -291,6 +314,7 @@ class ChatAdapter(
         val media = if (msg.media.isEmpty()) emptyList() else MarkdownText.parse(msg.media).flatMap { (it as? MarkdownText.Gallery)?.pictures.orEmpty() }
         b.tvUserText.text = text
         b.tvUserText.isVisible = text.isNotEmpty()
+        listOf(b.tvUserText, b.userContainer).forEach { it.setOnLongClickListener { _ -> onHoldMessage(b.tvUserText.takeIf { text.isNotEmpty() } ?: b.userMedia, msg); true } }
         b.userMedia.removeAllViews()
         if (media.isNotEmpty()) b.userMedia.addView(
             gallery(ctx, media, msg.id, room(ctx) - 60, sent = true),
@@ -356,6 +380,9 @@ class ChatAdapter(
         b.btnShareMsg.setOnClickListener { onShare(MarkdownText.readable(msg.text)) }
         b.btnRedo.isVisible = isLast && progress == null && live == null
         b.btnRedo.setOnClickListener { onRedo() }
+        b.btnMoreMsg.setOnClickListener { onMore(it, msg) }
+        b.btnStopReading.isVisible = msg.id == reading
+        b.btnStopReading.setOnClickListener { onStopReading() }
     }
 
     /** What the user has chosen and typed in the forms of an answer. Rows are drawn again all the time. */

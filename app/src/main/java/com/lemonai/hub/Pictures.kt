@@ -48,6 +48,11 @@ object Pictures {
 
     fun file(context: Context, id: String): File? = if (name.matches(id)) File(dir(context), id).takeIf { it.exists() } else null
 
+    fun typeOf(file: File): String = BitmapFactory.Options().apply {
+        inJustDecodeBounds = true
+        BitmapFactory.decodeFile(file.path, this)
+    }.outMimeType ?: "image/jpeg"
+
     /** Returns the name to use in the text, or null when [bytes] are not a picture. */
     fun save(context: Context, bytes: ByteArray): String? {
         val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }

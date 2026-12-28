@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:minHeight="56dp">
+    <TextView
+        android:id="@+id/tvPrompt"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:minHeight="56dp"
+        android:gravity="center_vertical"
+        android:paddingVertical="8dp"
+        android:textSize="16sp"
+        android:textColor="@color/ink"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"/>
+    <ImageButton
+        android:id="@+id/btnEditPrompt"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
+        android:src="@drawable/ic_edit_small"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Edit prompt"
+        android:scaleType="center"/>
+</LinearLayout>

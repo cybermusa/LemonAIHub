@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingHorizontal="24dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="22dp">
+    <View
+        android:layout_width="36dp"
+        android:layout_height="4dp"
+        android:background="@drawable/bg_handle"
+        android:layout_gravity="center_horizontal"/>
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Saved prompts"
+        android:textSize="19sp"
+        android:textColor="@color/ink"
+        app:fontFamily="@font/geist_medium"
+        android:layout_marginTop="16dp"
+        android:layout_marginBottom="4dp"/>
+    <TextView
+        android:id="@+id/tvNoPrompts"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Save the texts that you send often, and add them with one tap."
+        android:textSize="14sp"
+        android:textColor="@color/muted"
+        android:layout_marginVertical="6dp"/>
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+        <LinearLayout
+            android:id="@+id/promptList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:divider="@drawable/divider"
+            android:showDividers="middle|end"/>
+    </androidx.core.widget.NestedScrollView>
+    <TextView
+        android:id="@+id/btnNewPrompt"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:text="New prompt"
+        android:textSize="16sp"
+        android:textColor="@color/ink"
+        android:gravity="center_vertical"
+        android:drawablePadding="12dp"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:drawableStart="@drawable/ic_plus"/>
+</LinearLayout>

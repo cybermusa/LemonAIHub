@@ -64,14 +64,30 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("voice_chatgpt", false)
         set(v) = prefs.edit().putBoolean("voice_chatgpt", v).apply()
 
+    /** How big the text in the chats is, compared to the rest of the app. */
+    var textSize: Float
+        get() = prefs.getFloat("text_size", 1f)
+        set(v) = prefs.edit().putFloat("text_size", v).apply()
+
+    /** Texts that the user sends often. */
+    var prompts: List<String>
+        get() = try {
+            JSONArray(prefs.getString("prompts", "[]")).let { a -> (0 until a.length()).map { a.getString(it) } }
+        } catch (_: org.json.JSONException) {
+            emptyList()
+        }
+        set(v) = prefs.edit().putString("prompts", JSONArray(v).toString()).apply()
+
     /** What is worth taking to another phone. Never a sign-in. */
     fun forBackup(): JSONObject = JSONObject().put("name", userName).put("geminiModel", geminiModel).put("voiceLanguage", voiceLanguage).put("saveZip", autoSaveZip)
+        .put("prompts", JSONArray(prompts))
 
     fun fromBackup(o: JSONObject) {
         if (userName.isEmpty()) userName = o.optString("name")
         if (o.has("geminiModel")) geminiModel = o.getString("geminiModel")
         if (o.has("voiceLanguage")) voiceLanguage = o.getString("voiceLanguage")
         autoSaveZip = o.optBoolean("saveZip", autoSaveZip)
+        o.optJSONArray("prompts")?.let { a -> prompts = (prompts + (0 until a.length()).map { a.getString(it) }).distinct() }
     }
 
     private fun chatsKey(engine: Int) = if (engine == EngineConfigStore.IDX_GEMINI) "gemini_recent" else "recent_$engine"
