@@ -55,6 +55,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Videos have a new look: glass buttons, a fine time line and controls that fade away, in the chat and over the whole screen. When Muse works in its own browser, the chat shows a card with a View button to watch it, also while it works. Addresses in answers can be tapped, and Muse pages open inside the app, where you are signed in."
+          body: "Releases are now signed with a private key. On Android 9 and newer, a copy of the app from somebody else can no longer be installed as an update. Your chats and settings stay."
           files: release-apk/*.apk
           make_latest: true
