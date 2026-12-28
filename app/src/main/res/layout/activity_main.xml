@@ -1373,14 +1373,15 @@
                 android:id="@+id/drawerScroll"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:clipToPadding="false"
-                android:paddingBottom="96dp"
                 android:scrollbars="none">
+            <!-- The room for the bar below is in here. A ScrollView with padding of its own does not
+                 move when only that padding is out of view. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingHorizontal="12dp">
+                android:paddingHorizontal="12dp"
+                android:paddingBottom="96dp">
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
