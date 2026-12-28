@@ -26,7 +26,7 @@ class Settings(context: Context) {
         get() = prefs.getInt("night_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         set(v) = prefs.edit().putInt("night_mode", v).apply()
 
-    /** [MODE_TEAM] or an engine index. */
+    /** [MODE_TEAM], [MODE_COMPARE] or an engine index. */
     var mode: Int
         get() = prefs.getInt("work_mode", MODE_TEAM)
         set(v) = prefs.edit().putInt("work_mode", v).apply()
@@ -78,15 +78,37 @@ class Settings(context: Context) {
         }
         set(v) = prefs.edit().putString("prompts", JSONArray(v).toString()).apply()
 
+    /** The AIs that answer in a comparison. */
+    var compareWith: List<Int>
+        get() = prefs.getString("compare_with", null)?.split(',')?.mapNotNull { it.toIntOrNull() }?.filter { it in 0..EngineConfigStore.IDX_EXTRA }?.takeIf { it.size > 1 }
+            ?: EngineConfigStore.defaults.map { it.index }
+        set(v) = prefs.edit().putString("compare_with", v.sorted().joinToString(",")).apply()
+
+    var teams: List<Team>
+        get() = try {
+            prefs.getString("teams", null)?.let { Team.decode(JSONArray(it)) } ?: Team.READY
+        } catch (_: org.json.JSONException) {
+            Team.READY
+        }
+        set(v) = prefs.edit().putString("teams", Team.encode(v).toString()).apply()
+
+    /** What went wrong at an AI the last time, until it answers again. */
+    fun trouble(engine: Int): String =
+        if (System.currentTimeMillis() - prefs.getLong("trouble_at_$engine", 0) > 24 * 3600_000L) "" else prefs.getString("trouble_$engine", "").orEmpty()
+
+    fun setTrouble(engine: Int, what: String) =
+        prefs.edit().putString("trouble_$engine", what).putLong("trouble_at_$engine", System.currentTimeMillis()).apply()
+
     /** What is worth taking to another phone. Never a sign-in. */
     fun forBackup(): JSONObject = JSONObject().put("name", userName).put("geminiModel", geminiModel).put("voiceLanguage", voiceLanguage).put("saveZip", autoSaveZip)
-        .put("prompts", JSONArray(prompts))
+        .put("prompts", JSONArray(prompts)).put("teams", Team.encode(teams))
 
     fun fromBackup(o: JSONObject) {
         if (userName.isEmpty()) userName = o.optString("name")
         if (o.has("geminiModel")) geminiModel = o.getString("geminiModel")
         if (o.has("voiceLanguage")) voiceLanguage = o.getString("voiceLanguage")
         autoSaveZip = o.optBoolean("saveZip", autoSaveZip)
+        o.optJSONArray("teams")?.let { a -> teams = (teams + Team.decode(a)).distinctBy { it.name } }
         o.optJSONArray("prompts")?.let { a -> prompts = (prompts + (0 until a.length()).map { a.getString(it) }).distinct() }
     }
 

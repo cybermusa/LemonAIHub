@@ -76,8 +76,23 @@ class ChatAdapter(
     private val onWriteAnswer: () -> Unit,
     private val onMore: (View, ChatMessage) -> Unit,
     private val onStopReading: () -> Unit,
-    private val onHoldMessage: (View, ChatMessage) -> Unit
+    private val onHoldMessage: (View, ChatMessage) -> Unit,
+    private val tabs: Tabs
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+    /** One AI of a comparison. */
+    class Tab(val engine: Int, val name: String, val open: Boolean, val working: Boolean, val new: Boolean)
+
+    /** The names over the answers of a comparison. */
+    interface Tabs {
+        fun of(group: Long): List<Tab>
+        fun pick(group: Long, engine: Int)
+        /** The answer has its name on a tab. */
+        fun named(msg: ChatMessage): Boolean
+        /** The AI the user can go on with from this answer, or null when it is no comparison. */
+        fun continueWith(msg: ChatMessage): String?
+        fun goOn(msg: ChatMessage)
+    }
 
     private class MessageHolder(val b: ItemChatMessageBinding) : RecyclerView.ViewHolder(b.root)
     private class ProgressHolder(val b: ItemProgressBinding) : RecyclerView.ViewHolder(b.root)
@@ -93,6 +108,7 @@ class ChatAdapter(
             val before = live
             live = value
             b.tvLiveName.text = value.name
+            b.tvLiveName.isVisible = value.name.isNotEmpty()
             val writing = value.text.isNotEmpty()
             // Notes such as "Attaching a file" are part of the list while they last.
             val steps = if (writing || value.now.isBlank() || value.now in value.steps || Thoughts.isGeneral(value.now)) value.steps else value.steps + value.now
@@ -297,11 +313,40 @@ class ChatAdapter(
     private fun bindMessage(b: ItemChatMessageBinding, msg: ChatMessage, isLast: Boolean, answered: Boolean) {
         b.userContainer.isVisible = msg.isUser
         b.tvStatus.isVisible = msg.isStatus
-        b.aiContainer.isVisible = !msg.isUser && !msg.isStatus
+        b.aiContainer.isVisible = !msg.isUser && !msg.isStatus && !msg.isTabs
+        b.answerTabs.isVisible = msg.isTabs
         when {
+            msg.isTabs -> bindTabs(b.answerTabs, msg.group)
             msg.isUser -> bindUser(b, msg)
             msg.isStatus -> b.tvStatus.text = msg.text
             else -> bindAnswer(b, msg, isLast, answered)
+        }
+    }
+
+    private fun bindTabs(box: LinearLayout, group: Long) {
+        val ctx = box.context
+        box.removeAllViews()
+        for (tab in tabs.of(group)) {
+            // A green point: this AI is still writing, or its answer was not looked at yet.
+            val point = !tab.open && (tab.working || tab.new)
+            val name = TextView(ctx).apply {
+                text = tab.name
+                textSize = 14f
+                maxLines = 1
+                gravity = Gravity.CENTER_VERTICAL
+                typeface = ResourcesCompat.getFont(ctx, R.font.geist_medium)
+                setTextColor(ContextCompat.getColor(ctx, if (tab.open) R.color.ink else R.color.muted))
+                if (point) setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.dot_new, 0)
+                compoundDrawablePadding = dp(ctx, 5)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            box.addView(FrameLayout(ctx).apply {
+                addView(name, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+                setBackgroundResource(if (tab.open) R.drawable.bg_segment_on else 0)
+                isSelected = tab.open
+                contentDescription = tab.name + if (!point) "" else if (tab.working) ", still answering" else ", new answer"
+                setOnClickListener { if (!tab.open) tabs.pick(group, tab.engine) }
+            }, LinearLayout.LayoutParams(0, dp(ctx, 40), 1f))
         }
     }
 
@@ -342,7 +387,7 @@ class ChatAdapter(
     private fun bindAnswer(b: ItemChatMessageBinding, msg: ChatMessage, isLast: Boolean, answered: Boolean) {
         val hasDetails = msg.details.isNotBlank()
         val open = msg.id in expanded
-        b.summaryRow.isVisible = msg.summary.isNotBlank()
+        b.summaryRow.isVisible = msg.summary.isNotBlank() && !tabs.named(msg)
         b.tvSummary.text = msg.summary
         b.ivSummary.isVisible = msg.summary.endsWith("reviewed") && !msg.summary.contains("not")
         b.ivExpand.isVisible = hasDetails
@@ -378,6 +423,10 @@ class ChatAdapter(
         }
         b.btnCopyMsg.setOnClickListener { copy(it.context, MarkdownText.readable(msg.text)) }
         b.btnShareMsg.setOnClickListener { onShare(MarkdownText.readable(msg.text)) }
+        val next = if (isLast && progress == null && live == null) tabs.continueWith(msg) else null
+        b.btnContinue.isVisible = next != null
+        b.btnContinue.text = b.root.context.getString(R.string.continue_with, next.orEmpty())
+        b.btnContinue.setOnClickListener { tabs.goOn(msg) }
         b.btnRedo.isVisible = isLast && progress == null && live == null
         b.btnRedo.setOnClickListener { onRedo() }
         b.btnMoreMsg.setOnClickListener { onMore(it, msg) }

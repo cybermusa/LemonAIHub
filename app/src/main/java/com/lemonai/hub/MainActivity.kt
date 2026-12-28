@@ -58,6 +58,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doAfterTextChanged
 import androidx.drawerlayout.widget.DrawerLayout
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.webkit.WebViewCompat
@@ -71,6 +72,7 @@ import com.lemonai.hub.databinding.DialogInputBinding
 import com.lemonai.hub.databinding.DialogPictureBinding
 import com.lemonai.hub.databinding.DialogRepoBinding
 import com.lemonai.hub.databinding.DialogUrlsBinding
+import com.lemonai.hub.databinding.ItemHomeBinding
 import com.lemonai.hub.databinding.PopupAddBinding
 import com.lemonai.hub.databinding.SheetConnectorsBinding
 import com.lemonai.hub.databinding.SheetModeBinding
@@ -189,8 +191,11 @@ class MainActivity : AppCompatActivity() {
 
     private class Question(val target: GitHubPublisher.Target, val what: String?, val answer: (Permission) -> Unit)
 
-    /** The work of one chat, from the message to the answer. */
-    private class Run(val session: ChatSession, val quiet: Boolean) {
+    /**
+     * The work of one chat, from the message to the answer. In a comparison every AI has a run of its
+     * own in the same chat: [engine] answers the question [group].
+     */
+    private class Run(val session: ChatSession, val quiet: Boolean, val engine: Int = -1, val group: Long = 0) {
         var job: Job? = null
         val pages = arrayOfNulls<Page>(ENGINE_COUNT)
         /** The AI whose turn it is. */
@@ -206,12 +211,21 @@ class MainActivity : AppCompatActivity() {
     /** The work that calls this, or null when it is called by a tap or for the open chat. */
     private val work: Run? get() = runHere.get()
     private val thisChat: ChatSession get() = work?.session ?: currentSession
-    private val onScreen: Boolean get() = thisChat === currentSession
+    private val onScreen: Boolean get() = work?.let(::inView) ?: true
     private var live: LiveAnswer?
-        get() = (work ?: runOf(currentSession))?.live
-        set(value) { (work ?: runOf(currentSession))?.live = value }
+        get() = (work ?: runInView())?.live
+        set(value) { (work ?: runInView())?.live = value }
 
     private fun runOf(session: ChatSession) = runs.firstOrNull { it.session === session }
+    private fun runsOf(session: ChatSession) = runs.filter { it.session === session }
+    /** The user sees what this run does. In a comparison that is only the AI whose tab is open. */
+    private fun inView(run: Run) = run.session === currentSession && (run.group == 0L || pickedTab(run.group) == run.engine)
+    private fun runInView() = runs.firstOrNull(::inView)
+    private fun workingChats() = runs.filter { !it.quiet }.map { it.session.id }.toSet().size
+
+    /** Whose answer to a question is shown in a comparison, and the ones that were not looked at yet. */
+    private val picked = mutableMapOf<Long, Int>()
+    private val newInTab = mutableSetOf<Pair<Long, Int>>()
 
     /** The list stays at the end of a growing answer until the user scrolls away from it. */
     private var follow = true
@@ -314,7 +328,7 @@ class MainActivity : AppCompatActivity() {
         network.registerDefaultNetworkCallback(networkWatch)
         showOffline()
         for (i in 0 until ENGINE_COUNT) front[i] = newPage(i)
-        selectEngineTab(if (settings.mode == MODE_TEAM) 0 else settings.mode)
+        selectEngineTab(maxOf(settings.mode, 0))
         renderMode()
         renderSession()
 
@@ -326,6 +340,7 @@ class MainActivity : AppCompatActivity() {
             binding.etPrompt.setText(savedInstanceState.getString("prompt").orEmpty())
             when {
                 savedInstanceState.getBoolean("settings") -> showSettingsLayer()
+                savedInstanceState.getBoolean("gallery") -> showGallery()
                 savedInstanceState.getBoolean("projects") -> showProjects(projectScreens.find(savedInstanceState.getString("project").orEmpty()))
                 else -> showChatLayer()
             }
@@ -337,6 +352,7 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean("settings", binding.settingsLayer.isVisible)
         outState.putBoolean("projects", binding.projectsLayer.root.isVisible)
+        outState.putBoolean("gallery", binding.galleryLayer.root.isVisible)
         outState.putString("photo", photoName)
         outState.putBoolean("backupWithMedia", backupWithMedia)
         outState.putString("chat", currentSession.id)
@@ -385,10 +401,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun openFrom(intent: Intent) {
         takeShared(intent)
+        askFromHome(intent)
         val id = intent.getStringExtra(TaskService.CHAT) ?: return
         // Used once, or the chat would open again whenever the look of the app changes.
         intent.removeExtra(TaskService.CHAT)
         sessions.firstOrNull { it.id == id }?.let(::openChat)
+    }
+
+    /** The bar on the home screen of the phone was tapped. */
+    private fun askFromHome(intent: Intent) {
+        val what = intent.getStringExtra(AskWidget.ASK) ?: return
+        intent.removeExtra(AskWidget.ASK)
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        startNewChat()
+        showChatLayer()
+        // The keyboard and the microphone need the screen to be in front.
+        binding.root.postDelayed({
+            if (isDestroyed) return@postDelayed
+            if (what != AskWidget.TALK) setPrompt(binding.etPrompt.text?.toString().orEmpty())
+            else if (!binding.rowSpeaking.isVisible) startVoice()
+        }, 350)
     }
 
     /** Another app shares text, pictures or files. They wait in a new chat until the user sends them. */
@@ -469,7 +501,7 @@ class MainActivity : AppCompatActivity() {
                     binding.drawerLayout.isDrawerOpen(GravityCompat.START) -> binding.drawerLayout.closeDrawers()
                     engineLayerOpen && !appOpen && page?.canGoBack() == true -> page.goBack()
                     binding.projectsLayer.root.isVisible -> projectScreens.back()
-                    engineLayerOpen || binding.settingsLayer.isVisible -> showChatLayer()
+                    engineLayerOpen || binding.settingsLayer.isVisible || binding.galleryLayer.root.isVisible -> showChatLayer()
                     else -> moveTaskToBack(true)
                 }
             }
@@ -485,6 +517,7 @@ class MainActivity : AppCompatActivity() {
         appOpen = false
         binding.settingsLayer.isVisible = false
         binding.projectsLayer.root.isVisible = false
+        binding.galleryLayer.root.isVisible = false
         binding.rootContainer.setBackgroundResource(R.drawable.bg_home)
         binding.chatLayer.bringToFront()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
@@ -506,6 +539,7 @@ class MainActivity : AppCompatActivity() {
         selectEngineTab(index)
         binding.settingsLayer.isVisible = false
         binding.projectsLayer.root.isVisible = false
+        binding.galleryLayer.root.isVisible = false
         binding.rootContainer.setBackgroundResource(R.color.bg)
         binding.engineLayer.bringToFront()
         binding.drawerLayout.closeDrawers()
@@ -518,6 +552,7 @@ class MainActivity : AppCompatActivity() {
         engineLayerOpen = false
         renderSettings()
         binding.projectsLayer.root.isVisible = false
+        binding.galleryLayer.root.isVisible = false
         binding.settingsLayer.isVisible = true
         binding.rootContainer.setBackgroundResource(R.color.bg)
         binding.settingsLayer.bringToFront()
@@ -531,12 +566,65 @@ class MainActivity : AppCompatActivity() {
         engineLayerOpen = false
         if (project == null) projectScreens.showList() else projectScreens.show(project)
         binding.settingsLayer.isVisible = false
+        binding.galleryLayer.root.isVisible = false
         binding.projectsLayer.root.isVisible = true
         binding.rootContainer.setBackgroundResource(R.color.bg)
         binding.projectsLayer.root.bringToFront()
         binding.drawerLayout.closeDrawers()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
         hideKeyboard()
+    }
+
+    /** The pictures, videos and files of all chats. */
+    private fun showGallery() {
+        engineLayerOpen = false
+        gallery.show(null)
+        val chats = sessions.map { it to it.messages.toList() }
+        mainScope.launch { gallery.show(withContext(Dispatchers.IO) { GalleryScreen.collect(applicationContext, chats) }) }
+        binding.settingsLayer.isVisible = false
+        binding.projectsLayer.root.isVisible = false
+        binding.galleryLayer.root.isVisible = true
+        binding.rootContainer.setBackgroundResource(R.color.bg)
+        binding.galleryLayer.root.bringToFront()
+        binding.drawerLayout.closeDrawers()
+        binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
+        hideKeyboard()
+    }
+
+    private val gallery by lazy { GalleryScreen(binding.galleryLayer, galleryHost) }
+
+    private val galleryHost = object : GalleryScreen.Host {
+        override fun open(entry: GalleryScreen.Entry) = when (entry.kind) {
+            GalleryScreen.Kind.PICTURE -> showPicture(entry.id, entry.name)
+            GalleryScreen.Kind.VIDEO -> videoHost.fullScreen(entry.id, entry.name, 0, false) { _, _ -> }
+            GalleryScreen.Kind.FILE -> file(entry)?.let { if (entry.zip == null) openFile(it, entry.name) else openZip(it) } ?: Unit
+        }
+
+        override fun hold(view: View, entry: GalleryScreen.Entry) = showMenu(view, listOf(
+            MenuItem("Show in chat", R.drawable.ic_right) { showInChat(entry) },
+            MenuItem("Download", R.drawable.ic_download) { save(entry) }
+        ))
+
+        override fun save(entry: GalleryScreen.Entry) = when (entry.kind) {
+            GalleryScreen.Kind.PICTURE -> savePicture(entry.id)
+            GalleryScreen.Kind.VIDEO -> saveVideo(entry.id)
+            GalleryScreen.Kind.FILE -> file(entry)?.let { saveFile(it, entry.name) } ?: Unit
+        }
+
+        override fun close() = showChatLayer()
+
+        private fun file(entry: GalleryScreen.Entry): File? = (entry.zip?.takeIf { it.exists() } ?: Files.file(this@MainActivity, entry.id))
+            .also { if (it == null) toast("This file is not in the app any more") }
+    }
+
+    private fun showInChat(entry: GalleryScreen.Entry) {
+        val chat = sessions.firstOrNull { it.id == entry.chat } ?: return toast("This chat was deleted")
+        openChat(chat)
+        chat.messages.firstOrNull { it.id == entry.message }?.takeIf { it.group != 0L }?.let { tabsHost.pick(it.group, it.engine) }
+        val row = chatMessages.indexOfFirst { it.id == entry.message }
+        if (row < 0) return
+        follow = false
+        (binding.rvChat.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(row, dp(8))
     }
 
     private fun hideKeyboard() {
@@ -899,13 +987,14 @@ class MainActivity : AppCompatActivity() {
         val action = state == EngineState.SIGN_IN || state == EngineState.CAPTCHA
         label.text = when (state) {
             EngineState.LOADING -> "Checking"
-            EngineState.SIGNED_IN -> "Signed in"
+            EngineState.SIGNED_IN -> settings.trouble(i).ifEmpty { "Signed in" }
             EngineState.SIGN_IN -> "Sign in"
             EngineState.CAPTCHA -> "Verify"
             EngineState.NOT_READY -> "Not loaded"
         }
         label.setBackgroundResource(if (action) R.drawable.bg_button else 0)
-        label.setTextColor(color(if (action) R.color.on_button else R.color.muted))
+        val trouble = state == EngineState.SIGNED_IN && settings.trouble(i).isNotEmpty()
+        label.setTextColor(color(if (action) R.color.on_button else if (trouble) R.color.danger else R.color.muted))
         val side = if (action) dp(13) else 0
         label.setPadding(side, 0, side, 0)
     }
@@ -929,13 +1018,18 @@ class MainActivity : AppCompatActivity() {
         binding.btnMode.setOnClickListener { showModeSheet() }
     }
 
-    private fun modeName(mode: Int) = if (mode == MODE_TEAM) "Team" else engines[mode].name
+    private fun modeName(mode: Int) = when (mode) {
+        MODE_TEAM -> "Team"
+        MODE_COMPARE -> "Compare"
+        else -> engines[mode].name
+    }
 
     private fun showModeSheet() {
         val sheet = BottomSheetDialog(this)
         val v = SheetModeBinding.inflate(layoutInflater)
         val options = listOf(
             Triple(MODE_TEAM, v.optTeam, v.optTeamCheck),
+            Triple(MODE_COMPARE, v.optCompare, v.optCompareCheck),
             Triple(0, v.opt0, v.opt0Check),
             Triple(1, v.opt1, v.opt1Check),
             Triple(2, v.opt2, v.opt2Check),
@@ -956,7 +1050,7 @@ class MainActivity : AppCompatActivity() {
     private fun setMode(mode: Int) {
         if (mode == settings.mode) return
         settings.mode = mode
-        if (mode != MODE_TEAM) settings.lastSingle = mode
+        if (mode >= 0) settings.lastSingle = mode
         startNewChat()
         renderMode()
         accountListJob?.cancel()
@@ -967,6 +1061,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderMode() {
         binding.btnMode.text = modeName(settings.mode)
+        renderHome()
         renderHistory()
         if (binding.settingsLayer.isVisible) renderSettings()
     }
@@ -979,6 +1074,69 @@ class MainActivity : AppCompatActivity() {
         }
         val name = settings.userName
         binding.tvGreeting.text = if (name.isEmpty()) part else "$part, $name"
+        renderHome()
+    }
+
+    /** The lines under the greeting: teams, the AIs of a comparison, or a few ideas for one AI. */
+    private fun renderHome() {
+        val box = binding.homeList
+        box.removeAllViews()
+        fun line(title: String, sub: String = "", icon: Int = R.drawable.ic_right, colour: Int = R.color.ink, action: () -> Unit): View {
+            val row = ItemHomeBinding.inflate(layoutInflater, box, true)
+            row.tvHomeTitle.text = title
+            row.tvHomeTitle.setTextColor(color(colour))
+            row.tvHomeSub.text = sub
+            row.tvHomeSub.isVisible = sub.isNotEmpty()
+            row.ivHome.setImageResource(icon)
+            row.root.setOnClickListener { action() }
+            return row.root
+        }
+        val mode = currentSession.mode
+        binding.tvHomeHeader.isVisible = mode < 0
+        when (mode) {
+            MODE_TEAM -> {
+                binding.tvHomeHeader.text = getString(R.string.your_teams)
+                val names = engines.map { it.name }
+                for (team in settings.teams) {
+                    val order = TeamOrder.encode(team.steps)
+                    val chosen = currentSession.team == order
+                    line(team.name, team.order(names), if (chosen) R.drawable.ic_check else R.drawable.ic_right) {
+                        currentSession.team = if (chosen) "" else order
+                        renderHome()
+                        if (!chosen) setPrompt(binding.etPrompt.text?.toString().orEmpty())
+                    }.apply {
+                        isSelected = chosen
+                        setOnLongClickListener { editTeam(team); true }
+                    }
+                }
+                line("New team", icon = R.drawable.ic_plus, colour = R.color.accent) { editTeam(null) }
+            }
+            MODE_COMPARE -> {
+                binding.tvHomeHeader.text = getString(R.string.who_answers)
+                val chosen = settings.compareWith
+                for (engine in engines) line(engine.name, icon = if (engine.index in chosen) R.drawable.ic_check else 0) {
+                    val now = if (engine.index in chosen) chosen - engine.index else chosen + engine.index
+                    if (now.size < 2) toast("A comparison needs two AIs") else settings.compareWith = now
+                    renderHome()
+                }.isSelected = engine.index in chosen
+            }
+            else -> IDEAS.forEach { (title, start) -> line(title) { setPrompt(start) } }
+        }
+    }
+
+    private fun editTeam(team: Team?) = TeamSheet(this, engines.map { it.name }).show(
+        team,
+        onDelete = {
+            settings.teams = settings.teams - listOfNotNull(team).toSet()
+            if (team != null && currentSession.messages.isEmpty() && currentSession.team == TeamOrder.encode(team.steps)) currentSession.team = ""
+            renderHome()
+        }
+    ) { new ->
+        val all = settings.teams
+        settings.teams = if (team == null) all + new else all.map { if (it == team) new else it }
+        // The team that was just made is the one the user wants to use.
+        if (currentSession.messages.isEmpty()) currentSession.team = TeamOrder.encode(new.steps)
+        renderHome()
     }
 
     // ---------------------------------------------------------------- prompt bar
@@ -990,10 +1148,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnVoiceStop.setOnClickListener { finishVoice(send = false) }
         binding.btnVoiceSend.setOnClickListener { if (!busy()) finishVoice(send = true) }
         binding.btnSend.setOnClickListener { if (isRunning) stopTask() else sendFromPromptBar() }
-        binding.cardApp.setOnClickListener { setPrompt("Build an Android app that ") }
-        binding.cardWeb.setOnClickListener { setPrompt("Create a website for ") }
-        binding.cardScript.setOnClickListener { setPrompt("Write a video script about ") }
-        binding.cardFix.setOnClickListener { setPrompt("Find and fix the bugs in this code:\n") }
     }
 
     /** Camera, photos, files and connectors, above the button. */
@@ -1427,6 +1581,10 @@ class MainActivity : AppCompatActivity() {
         }
         val wish = PushIntent.read(prompt)
         if (wish.refuses) currentSession.pushRepo = ""
+        if (wish.wants && currentSession.mode == MODE_COMPARE) {
+            toast("Only one AI can upload. Tap Continue under an answer first.")
+            return
+        }
         when {
             !wish.wants -> sendToAi(prompt, files)
             GitHubSyncManager.isConnected(this) -> sendWithGitHub(prompt, files, wish)
@@ -1437,9 +1595,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendToAi(prompt: String, files: List<StagedAttachment>) {
+    private fun sendToAi(prompt: String, files: List<StagedAttachment>, only: List<Int> = emptyList()) {
         showUserMessage(prompt, files)
-        runTask(prompt, files)
+        runTask(prompt, files, only)
+    }
+
+    /** A button in an answer was tapped. In a comparison that only concerns the AI that offered it. */
+    private fun choose(text: String) {
+        if (busy()) return
+        val asker = currentSession.messages.lastOrNull { it.group != 0L }?.let { pickedTab(it.group) }?.takeIf { it >= 0 && currentSession.mode == MODE_COMPARE }
+        sendToAi(text, emptyList(), listOfNotNull(asker))
     }
 
     private fun showUserMessage(prompt: String, files: List<StagedAttachment>) {
@@ -1503,15 +1668,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun redoLast() {
-        if (busy()) return
         val last = currentSession.messages.lastOrNull { it.isUser } ?: return
+        // In a comparison only the AI in view tries again, and the others go on.
+        val again = pickedTab(last.id).takeIf { currentSession.mode == MODE_COMPARE && it >= 0 }
+        if (if (again == null) busy() else runInView() != null) return
         if (!online()) return toast(NO_INTERNET)
         val (files, all) = filesOf(last)
         if (!all) {
             toast("Not all files are in the app any more. Attach them again.")
             return
         }
-        runTask(wordsOf(last), files)
+        runTask(wordsOf(last), files, listOfNotNull(again))
     }
 
     private fun renderAttachmentChips() {
@@ -1571,12 +1738,108 @@ class MainActivity : AppCompatActivity() {
         }, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.END))
     }
 
-    private fun runTask(prompt: String, files: List<StagedAttachment>) {
+    /** [only] are the AIs of a comparison that get the message. When it is empty, all of them do. */
+    private fun runTask(prompt: String, files: List<StagedAttachment>, only: List<Int> = emptyList()) {
+        if (currentSession.mode == MODE_COMPARE) return compare(prompt, files, only)
         launchTask {
             val target = chatTarget()
             if (target != null) runWithGitHub(prompt, files, target, asked = false)
             else if (runAi(prompt, files) != null) tell("Your answer is ready", "")
         }
+    }
+
+    /** All AIs of the chat get the message at the same time, and none of them hears about the others. */
+    private fun compare(prompt: String, files: List<StagedAttachment>, only: List<Int>) {
+        val chat = currentSession
+        val group = chat.messages.lastOrNull { it.isUser }?.id ?: return
+        // Later messages go to the same AIs, also when the user chose others for new chats.
+        if (chat.team.isEmpty()) chat.team = TeamOrder.encode(settings.compareWith.map { TeamOrder.Step(it) })
+        val who = only.ifEmpty { TeamOrder.decode(chat.team).map { it.engine }.distinct() }
+        if (group !in picked) picked[group] = who.first()
+        for (engine in who) launchTask(engine = engine, group = group) {
+            runSingle(prompt, files, null)
+            if (runsOf(chat).size == 1 && chat.messages.any { it.group == group && !it.isStatus }) tell(if (who.size == 1) "Your answer is ready" else "Your answers are ready", "")
+        }
+        showRows()
+    }
+
+    /** The AIs that answered a question of a comparison or are doing it now. */
+    private fun tabsOf(group: Long): List<Int> =
+        (runs.filter { it.group == group }.map { it.engine } + currentSession.messages.filter { it.group == group }.map { it.engine }).distinct().sorted()
+
+    private fun pickedTab(group: Long): Int = picked[group]
+        ?: currentSession.messages.filter { it.group == group }.let { all -> all.firstOrNull { !it.isStatus } ?: all.firstOrNull() }?.engine ?: -1
+
+    /** What the list shows of the open chat. Of the answers to one question that is only the one whose tab is open. */
+    private fun rowsOf(chat: ChatSession): List<ChatMessage> {
+        val groups = (chat.messages.map { it.group } + runs.filter { it.session === chat }.map { it.group }).filter { it != 0L }.toSet()
+        if (groups.isEmpty()) return chat.messages.toList()
+        val tabs = groups.filter { tabsOf(it).size > 1 }.associateWith(::pickedTab)
+        return chat.messages.flatMap { m ->
+            when {
+                m.isUser && m.id in tabs -> listOf(m, ChatMessage(id = -m.id, isUser = false, senderLabel = ChatMessage.TABS, text = "", group = m.id))
+                m.group in tabs && m.engine != tabs[m.group] -> emptyList()
+                else -> listOf(m)
+            }
+        }
+    }
+
+    /** Brings the list in line with [rowsOf], and leaves every row alone that stays as it is. */
+    private fun showRows() {
+        val now = rowsOf(currentSession)
+        if (now.map { it.id } != chatMessages.map { it.id }) {
+            chatAdapter.setProgress(null)
+            val before = chatMessages.toList()
+            chatMessages.clear()
+            chatMessages.addAll(now)
+            DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize() = before.size
+                override fun getNewListSize() = now.size
+                override fun areItemsTheSame(old: Int, new: Int) = before[old].id == now[new].id
+                override fun areContentsTheSame(old: Int, new: Int) = before[old] == now[new]
+            }, false).dispatchUpdatesTo(chatAdapter)
+            if (now.size > 1) chatAdapter.notifyItemRangeChanged(now.size - 2, 2)
+            showWork()
+        }
+        now.forEachIndexed { i, m -> if (m.isTabs) chatAdapter.notifyItemChanged(i) }
+    }
+
+    private val tabsHost = object : ChatAdapter.Tabs {
+        override fun of(group: Long) = tabsOf(group).map { engine ->
+            ChatAdapter.Tab(
+                engine, engines[engine].name, engine == pickedTab(group), runs.any { it.group == group && it.engine == engine }, group to engine in newInTab
+            )
+        }
+
+        override fun pick(group: Long, engine: Int) {
+            picked[group] = engine
+            newInTab -= group to engine
+            showRows()
+        }
+
+        /** The name stands on the tab already. */
+        override fun named(msg: ChatMessage) = msg.group != 0L && msg.summary == engines.getOrNull(msg.engine)?.name && tabsOf(msg.group).size > 1
+        override fun continueWith(msg: ChatMessage) =
+            if (currentSession.mode == MODE_COMPARE && msg.group != 0L) engines.getOrNull(msg.engine)?.name else null
+
+        override fun goOn(msg: ChatMessage) = goOnWith(msg.engine)
+    }
+
+    /** The comparison is over. From now on this is a normal chat with the AI that the user liked best. */
+    private fun goOnWith(engine: Int) {
+        val chat = currentSession
+        runsOf(chat).forEach(::stop)
+        chat.mode = engine
+        chat.team = ""
+        settings.mode = engine
+        settings.lastSingle = engine
+        frontPage(engine)
+        front[activeEngine]?.web?.bringToFront()
+        saveSessions()
+        accountListNote = ""
+        renderMode()
+        chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
+        toast("${engines[engine].name} answers from here on")
     }
 
     /** What the AIs get to know when the result goes to GitHub. */
@@ -1587,9 +1850,10 @@ class MainActivity : AppCompatActivity() {
         if (thisChat.mode == MODE_TEAM) runTeam(prompt, files, github) else runSingle(prompt, files, github)
 
     /** Starts the work of the open chat. It ends with an answer, a failure or the stop button, wherever the user is then. */
-    private fun launchTask(quiet: Boolean = false, block: suspend () -> Unit) {
-        runOf(currentSession)?.let(::stop)
-        val run = Run(currentSession, quiet)
+    private fun launchTask(quiet: Boolean = false, engine: Int = -1, group: Long = 0, block: suspend () -> Unit) {
+        // The AIs of a comparison work side by side.
+        runsOf(currentSession).filter { group == 0L || it.group != group }.forEach(::stop)
+        val run = Run(currentSession, quiet, engine, group)
         runs += run
         run.job = mainScope.launch(runHere.asContextElement(run), kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
@@ -1598,7 +1862,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isDestroyed) ended(run)
             }
         }
-        if (!quiet) TaskService.start(this, runs.count { !it.quiet })
+        if (!quiet) TaskService.start(this, workingChats())
         showWork()
         renderHistory()
         run.job?.start()
@@ -1608,10 +1872,15 @@ class MainActivity : AppCompatActivity() {
     private fun ended(run: Run) {
         if (!runs.remove(run)) return
         release(run)
-        File(cacheDir, "work/${run.session.id}").deleteRecursively()
-        val others = runs.count { !it.quiet }
+        // The other AIs of a comparison may still be busy in this chat.
+        val more = runOf(run.session) != null
+        if (!more) File(cacheDir, "work/${run.session.id}").deleteRecursively()
+        val others = workingChats()
         if (others == 0) TaskService.stop(this) else TaskService.start(this, others)
-        if (run.session === currentSession) showWork() else if (!run.quiet && run.session.messages.lastOrNull()?.isUser == false) unseen += run.session.id
+        if (run.session === currentSession) {
+            showWork()
+            if (run.group != 0L) showRows()
+        } else if (!more && !run.quiet && run.session.messages.lastOrNull()?.isUser == false) unseen += run.session.id
         renderHistory()
         if (runs.isEmpty() && restylePending) restyle()
     }
@@ -1625,20 +1894,25 @@ class MainActivity : AppCompatActivity() {
 
     /** The stop button. What has arrived so far stays. */
     private fun stopTask() {
-        val run = runOf(currentSession) ?: return
+        runsOf(currentSession).forEach(::stopWith)
+    }
+
+    private fun stopWith(run: Run) {
         val part = run.live
         val text = part?.let { liveText(it).replace(Regex("!\\[[^\\]\\n]*]\\((?:pic|vid):[^)]*\\)"), "").trim() }.orEmpty()
-        if (part == null || text.isEmpty()) addStatus("Stopped")
-        else addMessage(ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = "${engines[part.engine].name}, stopped", engine = part.engine, steps = part.steps))
+        if (part == null || text.isEmpty()) addMessage(ChatMessage(isUser = false, senderLabel = ChatMessage.STATUS, text = "Stopped", engine = run.engine, group = run.group))
+        else addMessage(ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = "${engines[part.engine].name}, stopped", engine = part.engine, steps = part.steps, group = run.group))
+        // The user stopped it, so it is no news.
+        newInTab -= run.group to run.engine
         run.live = part
         stop(run)
     }
 
     /** Shows how far the open chat is with its work, or that there is none. */
     private fun showWork() {
-        val run = runOf(currentSession)
-        binding.btnSend.setImageResource(if (run == null) R.drawable.ic_send else R.drawable.ic_stop)
-        binding.btnSend.contentDescription = if (run == null) "Send" else "Stop"
+        val run = runInView()
+        binding.btnSend.setImageResource(if (isRunning) R.drawable.ic_stop else R.drawable.ic_send)
+        binding.btnSend.contentDescription = if (isRunning) "Stop" else "Send"
         when {
             run?.live != null -> showLive()
             run == null || run.steps.isEmpty() -> chatAdapter.setProgress(null)
@@ -1702,7 +1976,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLive() {
         val l = live ?: return
-        if (onScreen) chatAdapter.setLive(Live(l.engine, engines[l.engine].name, liveText(l), l.steps, l.note.ifEmpty { l.now }, l.next, l.canSkip))
+        val named = (work ?: runInView())?.group?.let { it != 0L && tabsOf(it).size > 1 } == true
+        if (onScreen) chatAdapter.setLive(Live(l.engine, if (named) "" else engines[l.engine].name, liveText(l), l.steps, l.note.ifEmpty { l.now }, l.next, l.canSkip))
     }
 
     private fun scrollToEnd() = binding.rvChat.post { if (follow) binding.rvChat.scrollBy(0, 1_000_000) }
@@ -1762,6 +2037,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun addPart(engine: Int, reply: String, details: String) {
+        settings.setTrouble(engine, "")
+        setEngineState(engine, engineStates[engine])
         val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, thisChat.title) }
         addAnswer(reply, zip, engines[engine].name, details, engine)
     }
@@ -1841,7 +2118,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun runSingle(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): List<String>? {
-        val engine = thisChat.mode
+        val engine = work?.engine?.takeIf { it >= 0 } ?: thisChat.mode
         beginLive(engine)
         val answering = pageAsks(engine)
         val news = if (answering) ProjectNews() else projectNews(engine)
@@ -1880,7 +2157,8 @@ class MainActivity : AppCompatActivity() {
 
     /** The page waits for an answer to a question that it showed after its last answer. */
     private suspend fun pageAsks(engine: Int): Boolean {
-        val last = thisChat.messages.lastOrNull { !it.isUser && !it.isStatus } ?: return false
+        val compared = work?.group?.let { it != 0L } == true
+        val last = thisChat.messages.lastOrNull { !it.isUser && !it.isStatus && (!compared || it.engine == engine) } ?: return false
         if (ASK !in last.text || last.engine != engine) return false
         return claim(engine).web?.let { readSnapshot(it, engine, "") }?.ask.orEmpty().isNotEmpty()
     }
@@ -2018,7 +2296,9 @@ class MainActivity : AppCompatActivity() {
     private fun reportProblem(engine: Int, reason: String) {
         val name = engines[engine].name
         addStatus("$name $reason")
-        if (!onScreen) return tell("$name needs your attention", "")
+        if (engineStates[engine] == EngineState.SIGNED_IN) settings.setTrouble(engine, if ("limit" in reason) "Message limit reached" else "Last message failed")
+        setEngineState(engine, engineStates[engine])
+        if (thisChat !== currentSession) return tell("$name needs your attention", "")
         Snackbar.make(binding.rootContainer, "$name needs your attention", Snackbar.LENGTH_LONG)
             .setAnchorView(binding.inputBox)
             .setAction("Open") { showEngineLayer(engine) }
@@ -2840,8 +3120,8 @@ class MainActivity : AppCompatActivity() {
             onPushZip = ::pushZip,
             onShare = ::shareText,
             onRedo = ::redoLast,
-            onChoice = { if (!busy()) sendToAi(it, emptyList()) },
-            onSkip = { runOf(currentSession)?.skip = true },
+            onChoice = ::choose,
+            onSkip = { runInView()?.skip = true },
             onPicture = ::showPicture,
             onOpenSite = { showEngineLayer(it) },
             onOpenApp = ::openApp,
@@ -2855,7 +3135,8 @@ class MainActivity : AppCompatActivity() {
             onWriteAnswer = { setPrompt("") },
             onMore = ::answerMenu,
             onStopReading = { reader.stop() },
-            onHoldMessage = ::questionMenu
+            onHoldMessage = ::questionMenu,
+            tabs = tabsHost
         )
         chatAdapter.textSize = settings.textSize
         // The list would keep the last tapped text in view and jump back to it while a task runs.
@@ -2901,8 +3182,9 @@ class MainActivity : AppCompatActivity() {
         saveFailed = !good
     }
 
-    private fun addMessage(msg: ChatMessage) {
+    private fun addMessage(message: ChatMessage) {
         val chat = thisChat
+        val msg = work?.takeIf { it.group != 0L }?.let { message.copy(engine = it.engine, group = it.group) } ?: message
         if (msg.isUser && chat.messages.isEmpty()) {
             chat.title = msg.text.lineSequence().first().take(60)
         }
@@ -2910,7 +3192,12 @@ class MainActivity : AppCompatActivity() {
         chat.updatedAt = System.currentTimeMillis()
         saveSessions()
         val answer = !msg.isUser && !msg.isStatus
-        if (chat === currentSession) {
+        if (msg.group != 0L && picked[msg.group] != msg.engine) {
+            // Under another tab than the one that is open.
+            newInTab += msg.group to msg.engine
+            if (answer) live = null
+            if (chat === currentSession) showRows()
+        } else if (chat === currentSession) {
             binding.emptyState.isVisible = false
             chatMessages.add(msg)
             if (answer && chatAdapter.endLive()) {
@@ -2933,7 +3220,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("NotifyDataSetChanged")
     private fun renderSession() {
         chatMessages.clear()
-        chatMessages.addAll(currentSession.messages)
+        chatMessages.addAll(rowsOf(currentSession))
         chatAdapter.clearWork()
         chatAdapter.notifyDataSetChanged()
         binding.emptyState.isVisible = chatMessages.isEmpty()
@@ -2947,24 +3234,24 @@ class MainActivity : AppCompatActivity() {
     private fun openSession(session: ChatSession) {
         if (session !== currentSession) {
             // Loading an old chat is of no use when nobody looks at it.
-            runOf(currentSession)?.takeIf { it.quiet }?.let(::stop)
+            runsOf(currentSession).filter { it.quiet }.forEach(::stop)
             if (currentSession.messages.isEmpty()) sessions.remove(currentSession)
             saveSessions()
         }
         currentSession = session
         unseen -= session.id
         follow = true
-        val run = runOf(session)
+        val mine = runsOf(session)
         for (i in 0 until ENGINE_COUNT) {
-            val working = run?.pages?.get(i)
+            val working = mine.firstNotNullOfOrNull { it.pages[i] }
             val shown = front[i]
             if (working != null && working !== shown) {
                 if (shown != null && shown.run == null) closePage(shown)
                 front[i] = working
-            } else if (shown?.run != null && shown.run !== run) front[i] = null
+            } else if (shown?.run != null && shown.run !in mine) front[i] = null
             front[i]?.let(::showChatOn)
         }
-        if (session.mode != MODE_TEAM) frontPage(session.mode)
+        if (session.mode >= 0) frontPage(session.mode)
         front[activeEngine]?.web?.bringToFront()
         renderSession()
     }
@@ -2980,7 +3267,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun readNews(engine: Int, id: String, session: ChatSession) {
         mainScope.launch {
-            val mine = session.messages.filter { !it.isStatus }
+            val mine = ownOf(session, engine)
             val loaded = readHistory(engine, id)
             if (currentSession !== session || isRunning) return@launch
             if (loaded.size > mine.size) takeOver(session, mine, loaded)
@@ -3128,7 +3415,7 @@ class MainActivity : AppCompatActivity() {
     private fun openChat(session: ChatSession) {
         if (session !== currentSession) {
             settings.mode = session.mode
-            if (session.mode != MODE_TEAM) settings.lastSingle = session.mode
+            if (session.mode >= 0) settings.lastSingle = session.mode
             openSession(session)
             renderMode()
             catchUp()
@@ -3268,7 +3555,7 @@ class MainActivity : AppCompatActivity() {
     private fun askToDelete(title: String, session: ChatSession?, remote: Map<Int, String>) {
         val accounts = remote.keys.sorted().joinToString(" and ") { engines[it].name }
         val answered = session?.messages.orEmpty().map { it.engine }.filter { it >= 0 }.toSet() +
-            listOfNotNull(session?.mode?.takeIf { it != MODE_TEAM })
+            listOfNotNull(session?.mode?.takeIf { it >= 0 })
         val kept = (answered - remote.keys).sorted().joinToString(" and ") { engines[it].name }
         val message = listOf(
             title,
@@ -3280,7 +3567,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(message)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
-                if (session != null) runOf(session)?.let(::stop)
+                if (session != null) runsOf(session).forEach(::stop)
                 if (session != null && session === currentSession) startNewChat()
                 if (remote.isEmpty()) forget(session) else deleteEverywhere(title, session, remote)
             }
@@ -3575,6 +3862,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnDrawerSettings.setOnClickListener { showSettingsLayer() }
         binding.btnDrawerNewChat.setOnClickListener { startNewChat() }
         binding.drawerProjects.setOnClickListener { showProjects() }
+        binding.drawerGallery.setOnClickListener { showGallery() }
         binding.pinnedHeader.setOnClickListener {
             pinnedClosed = !pinnedClosed
             renderHistory()
@@ -3854,7 +4142,7 @@ class MainActivity : AppCompatActivity() {
         openSession(session)
         showChatLayer()
         val name = engines[engine].name
-        val mine = session.messages.filter { !it.isStatus }
+        val mine = ownOf(session, engine)
         if (runOf(session) != null) return
         // Already here, so it can be read and answered while the page is asked for news.
         if (mine.isNotEmpty()) readNews(engine, chat.id, session)
@@ -3870,13 +4158,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** The part of a chat that this AI knows. The rest are answers of others to the same question. */
+    private fun ownOf(session: ChatSession, engine: Int) = session.messages.filter { !it.isStatus && (it.group == 0L || it.engine == engine) }
+
     /** What was written here has its pictures and files, so only the rest is taken from the account. */
     private fun takeOver(session: ChatSession, mine: List<ChatMessage>, loaded: List<ChatMessage>) {
         // The account does not have the names of the files in the text.
         fun start(m: ChatMessage) = m.text.substringBefore(ChatAdapter.ATTACHED).trim().take(40)
         val known = mine.isNotEmpty() && (start(mine.first()) == start(loaded.first()) || start(mine.first()).isEmpty())
+        val others = session.messages.filter { m -> m.group != 0L && !m.isStatus && mine.none { it.id == m.id } }.groupBy { it.group }
+        val merged = loaded.mapIndexed { i, m -> mine.getOrNull(i)?.takeIf { known && it.isUser == m.isUser } ?: m }
         session.messages.clear()
-        session.messages.addAll(loaded.mapIndexed { i, m -> mine.getOrNull(i)?.takeIf { known && it.isUser == m.isUser } ?: m })
+        session.messages.addAll(merged.flatMap { listOf(it) + if (it.isUser) others[it.id].orEmpty() else emptyList() })
         saveSessions()
         if (currentSession === session) renderSession()
     }
@@ -3997,8 +4290,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvTextSize.text = TEXT_SIZES.minByOrNull { kotlin.math.abs(it.second - settings.textSize) }?.first
         val team = settings.mode == MODE_TEAM
         binding.radioTeam.setBackgroundResource(if (team) R.drawable.bg_radio_on else R.drawable.bg_radio_off)
-        binding.radioSingle.setBackgroundResource(if (team) R.drawable.bg_radio_off else R.drawable.bg_radio_on)
-        binding.tvSingleAi.text = if (team) "Talk to one AI directly" else modeName(settings.mode)
+        binding.radioSingle.setBackgroundResource(if (settings.mode < 0) R.drawable.bg_radio_off else R.drawable.bg_radio_on)
+        binding.tvSingleAi.text = if (settings.mode < 0) "Talk to one AI directly" else modeName(settings.mode)
         binding.swAutoSave.isChecked = settings.autoSaveZip
         val connected = GitHubSyncManager.isConnected(this)
         binding.tvGitHub.text = if (connected) "Connected as ${GitHubSyncManager.getUsername(this)}" else "Not connected"
@@ -4016,7 +4309,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun chooseSingleAi() {
         val names = engines.map { it.name }.toTypedArray()
-        val checked = if (settings.mode == MODE_TEAM) settings.lastSingle else settings.mode
+        val checked = if (settings.mode < 0) settings.lastSingle else settings.mode
         MaterialAlertDialogBuilder(this)
             .setTitle("Which AI should answer?")
             .setSingleChoiceItems(names, checked) { dialog, which ->
@@ -4586,7 +4879,7 @@ class MainActivity : AppCompatActivity() {
         github: GitHubPublisher, target: GitHubPublisher.Target, report: String, paths: Set<String>, attempt: Int
     ): List<ProjectFiles.Change>? {
         val team = thisChat.mode == MODE_TEAM
-        val writer = if (!team) thisChat.mode
+        val writer = if (thisChat.mode >= 0) thisChat.mode
         else thisChat.messages.lastOrNull { it.zipFile != null && it.engine >= 0 }?.engine ?: EngineConfigStore.IDX_GEMINI
         val checker = if (team) TeamOrder.decode(thisChat.team).firstOrNull { it.checks && it.engine != writer }?.engine else null
         val name = engines[writer].name
@@ -4805,6 +5098,13 @@ class MainActivity : AppCompatActivity() {
         const val ELSEWHERE = "\n\n<LimeFrame/>\n\n"
         val VIDEO_WORDS = Regex("\\b(?:video|reel|clip|movie|animation|mp4)s?\\b|ভিডিও|রিল|ক্লিপ", RegexOption.IGNORE_CASE)
         const val CHATS_SHOWN = 15
+        /** What a new chat with one AI offers: the title and how the message starts. */
+        val IDEAS = listOf(
+            "Build an app" to "Build an Android app that ",
+            "Create a website" to "Create a website for ",
+            "Write a video script" to "Write a video script about ",
+            "Fix my code" to "Find and fix the bugs in this code:\n"
+        )
         const val NO_INTERNET = "There is no internet. Your message was not sent."
         const val MAX_KEPT = 30L * 1024 * 1024
         val TEXT_SIZES = listOf("Small" to 0.88f, "Normal" to 1f, "Large" to 1.15f, "Very large" to 1.32f)

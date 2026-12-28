@@ -9,7 +9,7 @@ import java.util.UUID
 data class ChatSession(
     val id: String = UUID.randomUUID().toString(),
     var title: String = "New Chat",
-    /** [MODE_TEAM], or the engine index this chat talks to directly. */
+    /** [MODE_TEAM], [MODE_COMPARE], or the engine index this chat talks to directly. */
     var mode: Int = MODE_TEAM,
     var updatedAt: Long = System.currentTimeMillis(),
     val messages: MutableList<ChatMessage> = mutableListOf(),
@@ -39,6 +39,9 @@ data class ChatSession(
 
 /** All AIs work together. */
 const val MODE_TEAM = -1
+
+/** Several AIs answer the same question, each on its own. */
+const val MODE_COMPARE = -2
 
 object ChatSessionStore {
     private const val OLD_FILE = "limeai_sessions.json"
@@ -143,7 +146,8 @@ object ChatSessionStore {
                     engine = m.optInt("engine", -1),
                     steps = (m.optJSONArray("steps") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) } },
                     heading = m.optString("heading", ""),
-                    media = m.optString("media", "")
+                    media = m.optString("media", ""),
+                    group = m.optLong("group")
                 )
             )
         }
@@ -208,6 +212,7 @@ object ChatSessionStore {
             if (m.steps.isNotEmpty()) mo.put("steps", JSONArray(m.steps))
             if (m.heading.isNotEmpty()) mo.put("heading", m.heading)
             if (m.media.isNotEmpty()) mo.put("media", m.media)
+            if (m.group != 0L) mo.put("group", m.group)
             msgArr.put(mo)
         }
         obj.put("messages", msgArr)

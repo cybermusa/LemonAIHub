@@ -17,7 +17,7 @@ object TeamOrder {
     /** [only] is set for "only Gemini". [justRule] is set when the message has no work in it, only the order. */
     data class Order(val steps: List<Step>, val only: Boolean, val justRule: Boolean)
 
-    private const val MAX_STEPS = 6
+    const val MAX_STEPS = 6
     private const val START = "(?<![\\p{L}\\p{M}\\p{N}])"
     private const val END = "(?![\\p{L}\\p{M}\\p{N}])"
 
@@ -137,6 +137,9 @@ object TeamOrder {
         val left = filler.replace(standing.replace(rest, " "), " ").count { it.isLetter() }
         return Order(plan, only, plan.isNotEmpty() && standing.containsMatchIn(text) && left < 12)
     }
+
+    /** The words of a step say that it looks at the work before it. */
+    fun isCheck(part: String) = checking.containsMatchIn(nfc(part))
 
     fun encode(steps: List<Step>): String = JSONArray().apply {
         steps.forEach { put(JSONObject().put("e", it.engine).put("part", it.part).put("checks", it.checks)) }

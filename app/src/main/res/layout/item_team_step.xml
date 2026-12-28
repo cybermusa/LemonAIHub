@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@drawable/bg_group"
+    android:layout_marginTop="10dp"
+    android:paddingStart="16dp"
+    android:paddingEnd="4dp"
+    android:paddingBottom="10dp">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+        <TextView
+            android:id="@+id/tvStepNumber"
+            android:layout_width="22dp"
+            android:layout_height="wrap_content"
+            android:textSize="15sp"
+            android:textColor="@color/muted"/>
+        <TextView
+            android:id="@+id/tvStepAi"
+            android:layout_width="wrap_content"
+            android:layout_height="46dp"
+            android:gravity="center_vertical"
+            android:textSize="16sp"
+            android:textColor="@color/ink"
+            app:fontFamily="@font/geist_medium"
+            android:drawableEnd="@drawable/ic_down"
+            android:drawablePadding="4dp"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"/>
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1"/>
+        <ImageButton
+            android:id="@+id/btnRemoveStep"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:src="@drawable/ic_close"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Remove this step"
+            android:scaleType="center"/>
+    </LinearLayout>
+    <EditText
+        android:id="@+id/etPart"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@null"
+        android:hint="What it does, for example: write the text"
+        android:inputType="textMultiLine|textCapSentences"
+        android:maxLines="4"
+        android:textSize="15sp"
+        android:textColor="@color/ink"
+        android:textColorHint="@color/muted"
+        android:layout_marginEnd="12dp"
+        android:importantForAutofill="no"/>
+</LinearLayout>

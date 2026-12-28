@@ -27,19 +27,24 @@ Say who does what in your own words, in English or Bangla. Each AI gets the work
   <img src="docs/team.png" alt="ChatGPT plans, Gemini writes the code, Claude checks it" width="100%">
 </p>
 
-The order stays for the rest of the chat until you say it differently.
+The order stays for the rest of the chat until you say it differently. Teams for videos, apps and banners are ready to use, and you can make your own.
 
 ## Highlights
 
 |  |  |
 |---|---|
 | **Your own accounts** | You sign in on the official sites inside the app. No API keys. |
+| **Compare** | Ask all of them the same question, read the answers side by side and go on with the best one. |
 | **Several chats at once** | Start one, open another. Answers keep running while you do something else. |
 | **Pictures and videos** | See them in the chat, play them, save them to your phone and share them. |
 | **Code you can use** | Open a page or a picture right away, or take all files as a ZIP. |
 | **Push to GitHub** | Send the code to your repository, follow the build and get the finished release. The app asks before it uploads. |
 | **Projects** | Keep chats, files and instructions for one topic together. |
 | **Voice** | Speak your message in Bangla, English and other languages. |
+| **Read aloud, PDF and Word** | Listen to an answer, or save it as a document. |
+| **Gallery** | The pictures, videos and files of all chats in one place. |
+| **Share and widget** | Send things from other apps to LimeAI, or ask from your home screen. |
+| **Backup** | Save your chats where you want and bring them back on a new phone. |
 | **Light and dark** | One calm look that follows your phone, or your own choice. |
 
 ## A look inside
@@ -52,7 +57,7 @@ The order stays for the rest of the chat until you say it differently.
 
 1. **[Download LimeAI.apk](https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI.apk)** on your phone and open it to install. Allow installing from your browser if Android asks.
 2. Open LimeAI, then **AI accounts** in the side menu, and sign in to the ones you use. One is enough to start.
-3. Write a message. Tap the name at the top to choose one AI or **Team**.
+3. Write a message. Tap the name at the top to choose one AI, **Team** or **Compare**.
 
 ## Updates
 
@@ -61,7 +66,7 @@ LimeAI looks for a new version when it opens. Tap **Download Now** to install it
 ## Privacy
 
 - There is no LimeAI server. The app talks to the sites of the AIs, and to GitHub when you connect it.
-- Your chats, sign-ins and GitHub access are kept on your phone. If Android's own backup is on, app data can be part of it.
+- Your chats, sign-ins and GitHub access are kept on your phone. If Android's own backup is on, app data can be part of it. A backup file you make yourself goes only where you save it.
 - What you write goes to the AIs you use, under their own terms and privacy rules.
 
 ## For developers

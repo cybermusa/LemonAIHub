@@ -16,4 +16,11 @@
     <string name="making_png">Making the PNG</string>
     <string name="percent">%1$d%%</string>
     <string name="opening">Opening %1$s</string>
+    <string name="your_teams">Your teams. Hold one to change it.</string>
+    <string name="who_answers">Who answers</string>
+    <string name="continue_with">Continue with %1$s</string>
+    <string name="no_pictures">No pictures yet. The ones from your chats appear here.</string>
+    <string name="no_videos">No videos yet. The ones from your chats appear here.</string>
+    <string name="no_files">No files yet. The ones from your chats appear here.</string>
+    <string name="widget_about">Ask LimeAI from the home screen</string>
 </resources>

@@ -28,14 +28,19 @@ data class ChatMessage(
     /** One line of the AI about all of it, or blank. */
     val heading: String = "",
     /** Pictures and videos that the user sent with it, written like those in answers. */
-    val media: String = ""
+    val media: String = "",
+    /** The question that several AIs answered, as the number of its message, or 0. Only in a comparison. */
+    val group: Long = 0
 ) {
     companion object {
         /** Sender label of small grey notices. The older app versions used the other two. */
         const val STATUS = "LimeAI Status"
+        /** Not a message. It stands in the list where the names of the AIs are shown over their answers. */
+        const val TABS = "LimeAI Tabs"
         private val STATUS_LABELS = setOf(STATUS, "LimeAI Watchdog", "LimeAI")
     }
 
+    val isTabs: Boolean get() = senderLabel == TABS
     val isStatus: Boolean get() = !isUser && zipFile == null && senderLabel in STATUS_LABELS
 }
 

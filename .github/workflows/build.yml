@@ -56,6 +56,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Press long on your own message to edit it and send it again. The new ... button under an answer lets you ask another AI the same question, hear the answer read aloud in Bangla or English, or save it as PDF or Word. Share pictures, files and links from other apps straight to LimeAI. Keep the prompts you use often under +. Try again now sends the files again too. Also new: the text size in chats, in Settings, and a note when there is no internet."
+          body: "New: Compare. Choose it at the top of the chat, and ChatGPT, Gemini, Claude and Muse answer the same question side by side. Go on with the answer you like best. Team now opens with ready teams for videos, apps and banners, and you can make your own. The Gallery in the menu has the pictures, videos and files of all your chats. There is a LimeAI bar for the home screen of your phone, with a microphone. AI accounts now shows when an AI had a problem."
           files: release-apk/*.apk
           make_latest: true
