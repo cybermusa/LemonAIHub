@@ -43,9 +43,11 @@ object ProjectStore {
 
     private fun safe(name: String) = name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.', ' ').takeLast(100).ifEmpty { "file" }
 
-    fun load(context: Context): MutableList<Project> = try {
-        val a = JSONArray(File(context.filesDir, FILE_NAME).takeIf { it.exists() }?.readText() ?: "[]")
-        (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+    fun load(context: Context): MutableList<Project> = SafeFile.read(File(context.filesDir, FILE_NAME), ::parse) ?: mutableListOf()
+
+    fun parse(text: String): MutableList<Project> {
+        val a = JSONArray(text)
+        return (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
             val f = o.optJSONArray("files") ?: JSONArray()
             Project(
                 o.getString("id"), o.optString("name"), o.optString("description"), o.optString("instructions"),
@@ -54,11 +56,13 @@ object ProjectStore {
                 o.optBoolean("starred"), o.optBoolean("archived"), o.optLong("updatedAt")
             )
         }.toMutableList()
-    } catch (_: org.json.JSONException) {
-        mutableListOf()
     }
 
     fun save(context: Context, projects: List<Project>) {
+        SafeFile.write(File(context.filesDir, FILE_NAME), text(projects))
+    }
+
+    fun text(projects: List<Project>): String {
         val a = JSONArray()
         projects.forEach { p ->
             val files = JSONArray()
@@ -68,13 +72,7 @@ object ProjectStore {
                     .put("files", files).put("starred", p.starred).put("archived", p.archived).put("updatedAt", p.updatedAt)
             )
         }
-        try {
-            // Written beside the old file first, so that a full disk cannot lose the projects.
-            val next = File(context.filesDir, "$FILE_NAME.new")
-            next.writeText(a.toString())
-            next.renameTo(File(context.filesDir, FILE_NAME))
-        } catch (_: java.io.IOException) {
-        }
+        return a.toString()
     }
 
     /** Copies a file into the project. Returns null when it cannot be read or is over [MAX_FILE]. */

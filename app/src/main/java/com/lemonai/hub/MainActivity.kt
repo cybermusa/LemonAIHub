@@ -110,8 +110,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var projectScreens: ProjectScreens
     private var searchOnOpen = false
+    private var saveFailed = false
+    private var backupWithMedia = false
     private var pinnedClosed = false
-    private var allChatsShown = false
+    private var chatsShown = CHATS_SHOWN
     private lateinit var settings: Settings
     private lateinit var engines: MutableList<AiEngineConfig>
     private lateinit var chatAdapter: ChatAdapter
@@ -280,6 +282,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val backupSaver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let(::saveBackup) }
+    private val backupPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(::askToRestore) }
+
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -294,6 +299,7 @@ class MainActivity : AppCompatActivity() {
 
         voice = VoiceInput(this, voiceListener)
         photoName = savedInstanceState?.getString("photo").orEmpty()
+        backupWithMedia = savedInstanceState?.getBoolean("backupWithMedia") == true
         engines = EngineConfigStore.loadEngines(this)
         initChatSessions(savedInstanceState)
         projectScreens = ProjectScreens(this, binding.projectsLayer, projectHost)
@@ -330,6 +336,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean("settings", binding.settingsLayer.isVisible)
         outState.putBoolean("projects", binding.projectsLayer.root.isVisible)
         outState.putString("photo", photoName)
+        outState.putBoolean("backupWithMedia", backupWithMedia)
         outState.putString("chat", currentSession.id)
         outState.putString("chatProject", currentSession.projectId)
         outState.putString("project", projectScreens.open?.id)
@@ -2630,9 +2637,11 @@ class MainActivity : AppCompatActivity() {
         sessions = ChatSessionStore.loadAll(this)
         val texts = sessions.flatMap { s -> s.messages.map { it.text + it.media } }
         mainScope.launch(Dispatchers.IO) {
-            Pictures.prune(applicationContext, texts.asSequence())
-            Videos.prune(applicationContext, texts.asSequence())
-            Files.prune(applicationContext, texts.asSequence())
+            if (ChatSessionStore.allRead) {
+                Pictures.prune(applicationContext, texts.asSequence())
+                Videos.prune(applicationContext, texts.asSequence())
+                Files.prune(applicationContext, texts.asSequence())
+            }
             if (runs.isEmpty()) File(cacheDir, "work").deleteRecursively()
             listOf("camera", "updates").flatMap { File(cacheDir, it).listFiles().orEmpty().toList() }.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
             withContext(Dispatchers.Main) { tidyStorage() }
@@ -2647,7 +2656,11 @@ class MainActivity : AppCompatActivity() {
     private fun freshSession() =
         ChatSession(mode = settings.mode, engineUrls = ChatSessionStore.freshEngineUrls(engines))
 
-    private fun saveSessions() = ChatSessionStore.saveAll(this, sessions.filter { it.messages.isNotEmpty() })
+    private fun saveSessions() {
+        val good = ChatSessionStore.saveAll(this, sessions.filter { it.messages.isNotEmpty() })
+        if (!good && !saveFailed) toast("This chat could not be saved. The phone may be full.")
+        saveFailed = !good
+    }
 
     private fun addMessage(msg: ChatMessage) {
         val chat = thisChat
@@ -3346,7 +3359,7 @@ class MainActivity : AppCompatActivity() {
             override fun onDrawerClosed(drawerView: View) {
                 binding.etSearch.text?.clear()
                 binding.etSearch.clearFocus()
-                allChatsShown = false
+                chatsShown = CHATS_SHOWN
                 renderHistory()
                 hideKeyboard()
             }
@@ -3392,10 +3405,10 @@ class MainActivity : AppCompatActivity() {
         binding.historyList.isVisible = binding.tvHistoryHeader.isVisible
         binding.tvHistoryHeader.text = if (account) "Older in LimeAI" else getString(R.string.chats_header, modeName(engine))
         if (account && shown.isEmpty()) return
-        val part = if (allChatsShown || query.isNotEmpty() || shown.size <= CHATS_SHOWN + 2) shown else shown.take(CHATS_SHOWN)
+        val part = if (shown.size <= chatsShown + 2) shown else shown.take(chatsShown)
         part.forEach { binding.historyList.addView(chatRow(it)) }
         if (part.size < shown.size) binding.historyList.addView(drawerRow("Show more", false) {
-            allChatsShown = true
+            chatsShown += 50
             renderHistory()
         }.apply { setTextColor(color(R.color.muted)) })
         if (shown.isEmpty()) {
@@ -3725,6 +3738,7 @@ class MainActivity : AppCompatActivity() {
         binding.rowRepo.setOnClickListener { chooseRepo() }
         binding.rowAlways.setOnClickListener { resetAlwaysAllowed() }
         binding.rowName.setOnClickListener { askForName() }
+        binding.rowBackup.setOnClickListener { showBackup() }
         binding.rowUpdate.setOnClickListener { AppUpdater.checkForUpdate(this, mainScope, showNoUpdateToast = true) }
         binding.rowDeleteAll.setOnClickListener { deleteAllChats() }
         binding.rowModel.setOnClickListener {
@@ -3819,6 +3833,103 @@ class MainActivity : AppCompatActivity() {
     private suspend fun tidyStorage(limit: Long = Storage.LIMIT, keep: File? = null) {
         val spare = spareZips()
         withContext(Dispatchers.IO) { Storage.tidy(applicationContext, spare, limit, keep) }
+    }
+
+    private fun showBackup() {
+        mainScope.launch {
+            val (small, big) = withContext(Dispatchers.IO) { Backup.sizes(applicationContext) }
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Backup")
+                .setItems(arrayOf("Save chats and projects (${Storage.text(small)})", "Save pictures and videos too (${Storage.text(big)})", "Bring back a backup")) { _, which ->
+                    if (which < 2) saveWhere(media = which == 1)
+                    else if (runs.isNotEmpty()) toast("Wait until your chats are done with their work")
+                    else open(backupPicker, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun saveWhere(media: Boolean) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Choose where to save it")
+            .setMessage("Pick Google Drive on the next screen and it takes no space on this phone. Whoever has the file can read your chats. Your sign-ins are not in it.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                backupWithMedia = media
+                open(backupSaver, "LimeAI-backup-${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())}.zip")
+            }
+            .show()
+    }
+
+    private fun <T> open(launcher: androidx.activity.result.ActivityResultLauncher<T>, input: T) = try {
+        launcher.launch(input)
+    } catch (_: ActivityNotFoundException) {
+        toast("This phone has no app for that")
+    }
+
+    /** Shows how far [work] is. Returns null, and says why, when it did not work. */
+    private suspend fun <T : Any> withProgress(title: String, work: (progress: (Int) -> Unit) -> T): T? {
+        val v = com.lemonai.hub.databinding.DialogUpdateProgressBinding.inflate(layoutInflater)
+        v.tvUpdateProgressLabel.text = getString(R.string.percent, 0)
+        val dialog = MaterialAlertDialogBuilder(this).setTitle(title).setView(v.root).setCancelable(false).show()
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                work { n ->
+                    runOnUiThread {
+                        v.pbUpdateDownload.progress = n
+                        v.tvUpdateProgressLabel.text = getString(R.string.percent, n)
+                    }
+                }
+            }
+        }
+        dialog.dismiss()
+        result.exceptionOrNull()?.let {
+            val why = when {
+                it is Backup.NotABackup -> it.message.orEmpty()
+                Storage.isFull(it) -> "There is not enough space on the phone."
+                else -> "The file could not be used. It may not be complete."
+            }
+            MaterialAlertDialogBuilder(this).setTitle("That did not work").setMessage(why).setPositiveButton("OK", null).show()
+        }
+        return result.getOrNull()
+    }
+
+    private fun saveBackup(uri: Uri) {
+        saveSessions()
+        mainScope.launch {
+            val info = withProgress("Saving the backup") { progress ->
+                (contentResolver.openOutputStream(uri, "w") ?: throw java.io.IOException()).use { Backup.write(applicationContext, it, backupWithMedia, progress) }
+            }
+            if (info != null) toast(if (info.chats == 1) "1 chat saved" else "${info.chats} chats saved")
+            else withContext(Dispatchers.IO) {
+                // Half a backup would only look like one.
+                runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }
+            }
+        }
+    }
+
+    private fun askToRestore(uri: Uri) {
+        fun input() = contentResolver.openInputStream(uri) ?: throw java.io.IOException()
+        mainScope.launch {
+            val info = withProgress("Reading the backup") { Backup.look(input()) } ?: return@launch
+            val day = java.text.DateFormat.getDateInstance().format(Date(info.created))
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Restore this backup?")
+                .setMessage("It is from $day and has ${info.chats} chats and ${info.projects} projects. They are added to what is on this phone, and nothing here is deleted.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Restore") { _, _ ->
+                    mainScope.launch {
+                        val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+                        saveSessions()
+                        val got = withProgress("Restoring") { progress -> input().use { Backup.restore(applicationContext, it, size, progress) } } ?: return@launch
+                        toast("${got.chats} chats and ${got.projects} projects added")
+                        // Everything is read again from the files.
+                        recreate()
+                    }
+                }
+                .show()
+        }
     }
 
     private fun showStorage() {

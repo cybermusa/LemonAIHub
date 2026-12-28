@@ -35,7 +35,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build Signed APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleRelease --no-daemon
 
       - name: Sign with the private key
         env:
@@ -43,7 +43,7 @@ jobs:
         run: |
           mkdir -p release-apk
           # Always the same name, so that releases/latest/download/LimeAI.apk is the newest version.
-          signing/sign.sh app/build/outputs/apk/debug/app-debug.apk release-apk/LimeAI.apk
+          signing/sign.sh app/build/outputs/apk/release/app-release.apk release-apk/LimeAI.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -56,6 +56,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "The app now always opens with a new chat. Your last chats are in the menu as before."
+          body: "Your chats are safer now. The app keeps all of them, not only the last 40, and saves each one in its own file. New in Settings: Backup. Save your chats and projects in one file, for example in Google Drive so that it takes no space on your phone, and bring them back on this phone or a new one. Pictures and videos are only in it if you want."
           files: release-apk/*.apk
           make_latest: true

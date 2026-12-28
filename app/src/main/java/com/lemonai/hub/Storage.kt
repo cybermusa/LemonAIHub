@@ -20,8 +20,9 @@ object Storage {
 
     private fun pictures(context: Context) = Pictures.dir(context).listFiles().orEmpty().toList()
     private fun videos(context: Context) = Videos.dir(context).listFiles().orEmpty().toList()
-    private fun zips(context: Context) =
-        File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "LimeAI").listFiles().orEmpty().toList()
+    fun zipDir(context: Context) = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "LimeAI")
+
+    private fun zips(context: Context) = zipDir(context).listFiles().orEmpty().toList()
 
     private fun files(context: Context) = Files.dir(context).listFiles().orEmpty().toList()
 
@@ -33,7 +34,7 @@ object Storage {
         return Use(
             pictures(context).sumOf { it.length() }, videos, zips(context).sumOf { it.length() }, files(context).sumOf { it.length() },
             web + sizeOf(context.cacheDir),
-            context.filesDir.listFiles { f -> f.isFile }.orEmpty().sumOf { it.length() }
+            context.filesDir.listFiles { f -> f.isFile }.orEmpty().sumOf { it.length() } + sizeOf(ChatSessionStore.dir(context))
         )
     }
 
@@ -97,6 +98,9 @@ object Storage {
             // The same when the phone is full.
         }
     }
+
+    /** The phone had no room left when [problem] happened. */
+    fun isFull(problem: Throwable): Boolean = generateSequence(problem) { it.cause }.take(5).any { (it as? android.system.ErrnoException)?.errno == android.system.OsConstants.ENOSPC }
 
     fun text(bytes: Long): String = if (bytes < 950_000) "${maxOf(bytes / 1000, 0)} KB" else "${(bytes + 500_000) / 1_000_000} MB"
 }

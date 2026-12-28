@@ -64,6 +64,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("voice_chatgpt", false)
         set(v) = prefs.edit().putBoolean("voice_chatgpt", v).apply()
 
+    /** What is worth taking to another phone. Never a sign-in. */
+    fun forBackup(): JSONObject = JSONObject().put("name", userName).put("geminiModel", geminiModel).put("voiceLanguage", voiceLanguage).put("saveZip", autoSaveZip)
+
+    fun fromBackup(o: JSONObject) {
+        if (userName.isEmpty()) userName = o.optString("name")
+        if (o.has("geminiModel")) geminiModel = o.getString("geminiModel")
+        if (o.has("voiceLanguage")) voiceLanguage = o.getString("voiceLanguage")
+        autoSaveZip = o.optBoolean("saveZip", autoSaveZip)
+    }
+
     private fun chatsKey(engine: Int) = if (engine == EngineConfigStore.IDX_GEMINI) "gemini_recent" else "recent_$engine"
 
     /** The newest chats of an account, as they were when the list was read last. */

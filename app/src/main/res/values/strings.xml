@@ -14,5 +14,6 @@
     <string name="open_on_site">Open this part in %1$s</string>
     <string name="preview_problem">The page says: %1$s</string>
     <string name="making_png">Making the PNG</string>
+    <string name="percent">%1$d%%</string>
     <string name="opening">Opening %1$s</string>
 </resources>
