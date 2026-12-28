@@ -120,6 +120,45 @@ object JsOrchestratorEngine {
                 return block ? '\n\n' + t + '\n\n' : t.replace(/\n/g, ' ');
             }
 
+            // ---- the page's own download buttons
+            window.__limeSave = window.__limeSave || (() => {
+                const wait = ms => new Promise(ok => setTimeout(ok, ms));
+                const label = e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('mattooltip'), e.getAttribute('data-test-id'), e.getAttribute('data-testid'), (e.innerText || '').slice(0, 60)].join(' ');
+                const downloads = (root, video) => Array.from(root.querySelectorAll('button,a[download],[role="button"],[role="menuitem"]')).filter(b => {
+                    const t = label(b).replace(/[-_]/g, ' ');
+                    return (video ? /\bdownload|\bsave (?:video|to (?:device|phone|gallery|camera roll))/i : /\bdownload|\bsave (?:image|photo|picture)/i).test(t) &&
+                        !(video ? /\b(code|pdf|csv|zip|app|image|photo|audio|all)\b/i : /\b(code|pdf|csv|zip|app|video|audio|all)\b/i).test(t) && !b.disabled;
+                });
+                /** Presses a download button and hands every file to [offer] before it is saved. That answers DONE, SOON for the last two seconds, or nothing. */
+                const press = async (button, offer, seconds) => {
+                    const blobs = [], links = [], make = URL.createObjectURL, click = HTMLAnchorElement.prototype.click, send = HTMLAnchorElement.prototype.dispatchEvent, open = window.open;
+                    const take = a => { if (!a || !a.href || !(a.hasAttribute('download') || /^blob:/.test(a.href))) return false; links.push(a.href); return true; };
+                    const stop = e => { const a = e.target && e.target.closest && e.target.closest('a[href]'); if (take(a)) e.preventDefault(); };
+                    URL.createObjectURL = function(o) { if (o instanceof Blob) blobs.push(o); return make.call(URL, o); };
+                    HTMLAnchorElement.prototype.click = function() { if (!take(this)) click.call(this); };
+                    HTMLAnchorElement.prototype.dispatchEvent = function(e) { return e && e.type === 'click' && !this.isConnected && take(this) ? true : send.call(this, e); };
+                    window.open = u => { if (u) links.push(String(new URL(u, location.href))); return null; };
+                    document.addEventListener('click', stop, true);
+                    try {
+                        button.click();
+                        const most = seconds * 5;
+                        for (let i = 0; i < most; i++) {
+                            await wait(200);
+                            while (blobs.length || links.length) {
+                                const said = await offer(blobs.length ? { blob: blobs.shift() } : { url: links.shift() });
+                                if (said === 'DONE') return true;
+                                if (said === 'SOON') i = Math.max(i, most - 10);
+                            }
+                        }
+                        return false;
+                    } finally {
+                        URL.createObjectURL = make; HTMLAnchorElement.prototype.click = click; delete HTMLAnchorElement.prototype.dispatchEvent; window.open = open;
+                        document.removeEventListener('click', stop, true);
+                    }
+                };
+                return { wait: wait, label: label, downloads: downloads, press: press };
+            })();
+
             // ---- videos. Many sites show only a still with a play sign until it is tapped.
             const F = window.__limeFilm = window.__limeFilm || (() => {
                 const isVideo = u => typeof u === 'string' && /^(https:|blob:)/.test(u) && u.length < 6000 && (/\.(mp4|webm|mov|m4v)(?:$|[?#&\/])/i.test(u) || /^https:\/\/video[\w.-]*\.fbcdn\.net\//.test(u) || /[?&](?:mime|type)=video/i.test(u));
@@ -131,7 +170,9 @@ object JsOrchestratorEngine {
                     const walk = (o, key, depth) => {
                         if (steps++ > 4000 || o === null || o === undefined) return { near: false, found: [] };
                         if (typeof o === 'string') {
-                            const video = isVideo(o) || (/^(https:|blob:)/.test(o) && /video|playable|stream/i.test(key) && !/thumb|poster|image|preview_?(?:url|image)|cover/i.test(key) && !/\.(png|jpe?g|webp|gif|svg|js|css|html?)(?:$|\?)/i.test(o));
+                            // The site can write its own addresses without its name.
+                            if (/^\/[\w]/.test(o) && o.length < 4000 && (/\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(o) || (/\/.*\d/.test(o) && /(?:^|\.)(?:src|url|uri|href|(?:video|playable|playback|stream|download)_?(?:src|url|uri|href)\w*)$/i.test(key) && /video|media|asset|file|download/i.test(o) && !/thumb|poster|image|preview|cover|\.(png|jpe?g|webp|gif|svg)/i.test(o)))) o = location.origin + o;
+                            const video = isVideo(o) || (/^(https:|blob:)/.test(o) && /video|playable|stream/i.test(key) && !/thumb|poster|image|preview[._]?(?:ur[il]|src|image)|cover|icon|avatar|share|page|permalink|captions?/i.test(key) && !/\.(png|jpe?g|webp|gif|svg|js|css|html?)(?:$|\?)/i.test(o));
                             const hit = video ? [{ url: o, rank: /hd|original|download|1080|source/i.test(key) ? 2 : /sd|low|preview/i.test(key) ? 0 : 1, near: false }] : [];
                             out.push(...hit);
                             return { near: Boolean(still) && /^(https:|blob:|data:)/.test(o) && path(o) === still, found: hit };
@@ -142,7 +183,7 @@ object JsOrchestratorEngine {
                         for (const k of Object.keys(o).slice(0, 80)) {
                             if (/^(_owner|_store|return|child|sibling|stateNode|alternate|ref)$/.test(k)) continue;
                             let v; try { v = o[k]; } catch (e) { continue; }
-                            const r = walk(v, Array.isArray(o) ? key : k, depth + 1);
+                            const r = walk(v, Array.isArray(o) ? key : key.split('.').pop() + '.' + k, depth + 1);
                             near = near || r.near; found = found.concat(r.found);
                         }
                         // Only the smallest object with both of them says that they belong together.
@@ -1294,38 +1335,15 @@ object JsOrchestratorEngine {
                         for (let f = key ? p.el[key] : null, i = 0; f && i < 20; i++, f = f.return) walk(f.memoizedProps, 0);
                         return Array.from(found).slice(0, 4);
                     };
-                    const wait = ms => new Promise(ok => setTimeout(ok, ms));
-                    const label = e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('mattooltip'), e.getAttribute('data-test-id'), e.getAttribute('data-testid'), (e.innerText || '').slice(0, 60)].join(' ');
-                    const downloads = root => Array.from(root.querySelectorAll('button,a[download],[role="button"]')).filter(b => /\bdownload|\bsave (?:image|photo|picture)/i.test(label(b).replace(/[-_]/g, ' ')) && !/\b(code|pdf|csv|zip|app|video|audio|all)\b/i.test(label(b).replace(/[-_]/g, ' ')) && !b.disabled);
-                    /** Presses the page's download button and takes the file before it is saved. */
-                    const press = async button => {
-                        const blobs = [], links = [], make = URL.createObjectURL, click = HTMLAnchorElement.prototype.click, send = HTMLAnchorElement.prototype.dispatchEvent, open = window.open;
-                        const take = a => { if (!a || !a.href || !(a.hasAttribute('download') || /^blob:/.test(a.href))) return false; links.push(a.href); return true; };
-                        const stop = e => { const a = e.target && e.target.closest && e.target.closest('a[href]'); if (take(a)) e.preventDefault(); };
-                        URL.createObjectURL = function(o) { if (o instanceof Blob) blobs.push(o); return make.call(URL, o); };
-                        HTMLAnchorElement.prototype.click = function() { if (!take(this)) click.call(this); };
-                        HTMLAnchorElement.prototype.dispatchEvent = function(e) { return e && e.type === 'click' && !this.isConnected && take(this) ? true : send.call(this, e); };
-                        window.open = u => { if (u) links.push(String(new URL(u, location.href))); return null; };
-                        document.addEventListener('click', stop, true);
-                        try {
-                            const before = most;
-                            button.click();
-                            // Gemini can need half a minute to make the original.
-                            for (let i = 0; i < 180 && most <= before; i++) {
-                                await wait(200);
-                                while (blobs.length) await keep(blobs.shift());
-                                while (links.length) {
-                                    const u = links.shift();
-                                    await keep(await get(u));
-                                    if (/^https:/.test(u)) p.all.unshift(u);
-                                    // This was it, also when it is not bigger.
-                                    if (!blobs.length && !links.length) i = Math.max(i, 170);
-                                }
-                            }
-                        } finally {
-                            URL.createObjectURL = make; HTMLAnchorElement.prototype.click = click; delete HTMLAnchorElement.prototype.dispatchEvent; window.open = open;
-                            document.removeEventListener('click', stop, true);
-                        }
+                    const S = window.__limeSave, wait = S.wait, label = S.label, downloads = root => S.downloads(root, false);
+                    const press = button => {
+                        const before = most;
+                        return S.press(button, async f => {
+                            await keep(f.blob || await get(f.url));
+                            if (f.url && /^https:/.test(f.url)) p.all.unshift(f.url);
+                            // A link was it, also when it is not bigger.
+                            return most > before ? 'DONE' : f.url ? 'SOON' : '';
+                        }, 36);
                     };
                     const askPage = async el => {
                         for (let e = el.parentElement, i = 0; e && e !== document.body && i < 10; i++, e = e.parentElement) {
@@ -1395,14 +1413,60 @@ object JsOrchestratorEngine {
             (function() {
                 const id = $idJson, inPage = $inPage, maybe = $maybe;
                 const p = (window.__limePics || {})[id], F = window.__limeFilm;
-                if (!p || !F) return JSON.stringify({ state: 'FAILED', links: [], size: 0 });
+                if (!p || !F) return JSON.stringify({ state: 'FAILED', links: [], size: 0, why: 'not on the page' });
                 const key = inPage ? 'inPage' : 'film';
                 const jobs = p.jobs = p.jobs || {};
                 const web = list => list.filter(u => /^https:/.test(u));
                 if (!jobs[key]) {
-                    const job = jobs[key] = { state: 'RUNNING', links: [], data: '' };
-                    const wait = ms => new Promise(ok => setTimeout(ok, ms));
-                    const label = e => (e.getAttribute('aria-label') || e.getAttribute('title') || e.innerText || '').trim();
+                    const job = jobs[key] = { state: 'RUNNING', links: [], data: '', why: [] };
+                    const S = window.__limeSave, wait = S.wait, label = S.label;
+                    const read = blob => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(String(f.result).split(',')[1] || ''); f.onerror = no; f.readAsDataURL(blob); });
+                    const fits = blob => blob && blob.size < 80e6 && blob.size > 1000 && !/^(text|image|application\/json)/.test(blob.type);
+                    const take = async u => {
+                        try {
+                            const mine = /^blob:/.test(u) || new URL(u).origin === location.origin;
+                            const r = await fetch(u, { credentials: mine ? 'include' : 'omit' });
+                            const blob = r.ok ? await r.blob() : null;
+                            if (!fits(blob)) { job.why.push('page ' + (r.ok ? blob.type || 'empty' : r.status)); return false; }
+                            job.data = await read(blob);
+                        } catch (e) { job.why.push('page ' + (/^blob:/.test(u) ? 'stream' : 'blocked')); }
+                        return Boolean(job.data);
+                    };
+                    /** The page's own download button in one of the [places], which can be in a menu there. */
+                    const viaButton = async places => {
+                        let b = places.map(e => S.downloads(e, true)[0]).find(x => x);
+                        if (!b) for (const e of places) {
+                            const more = Array.from(e.querySelectorAll('button,[role="button"]')).find(x => x.getAttribute('aria-haspopup') === 'menu' || /^(?:more|options|more (?:options|actions))\b/i.test(label(x).trim()));
+                            if (!more) continue;
+                            const known = new Set(S.downloads(document, true));
+                            for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) more.dispatchEvent(new (t[0] === 'p' ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, button: 0 }));
+                            if (!document.querySelector('[role="menu"]')) more.click();
+                            for (let i = 0; i < 8 && !b; i++) { await wait(150); b = S.downloads(document, true).find(x => !known.has(x)); }
+                            if (b) break;
+                            escape(more);
+                        }
+                        if (!b) { job.why.push('no button'); return; }
+                        const got = await S.press(b, async f => {
+                            if (f.blob) { if (!fits(f.blob)) return ''; job.data = await read(f.blob); return job.data ? 'DONE' : ''; }
+                            if (/^https:/.test(f.url)) { job.links.unshift(f.url); return 'DONE'; }
+                            return await take(f.url) ? 'DONE' : 'SOON';
+                        }, 15);
+                        if (!got) job.why.push('button gave nothing');
+                    };
+                    const escape = at => {
+                        const esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+                        (at || document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', esc));
+                        document.dispatchEvent(new KeyboardEvent('keyup', esc));
+                    };
+                    /** The parts of the page around [el] that belong to it alone. */
+                    const around = el => {
+                        const out = [];
+                        for (let e = el.parentElement, i = 0; e && e !== document.body && i < 10; i++, e = e.parentElement) {
+                            if (Array.from(e.querySelectorAll('img,video')).filter(x => x !== el && !el.contains(x) && x !== p.video && x.getBoundingClientRect().width >= 80).length > 1 || (e.innerText || '').length > 400) break;
+                            out.push(e);
+                        }
+                        return out;
+                    };
                     // Taps the still the way the user would, takes the address of the video that opens, and closes it again.
                     const probe = async el => {
                         const target = el.closest('button,a,[role="button"]') || el;
@@ -1425,15 +1489,16 @@ object JsOrchestratorEngine {
                         if (links.length || !maybe) links = links.concat(loaded);
                         if (found) { try { found.pause(); } catch (e) {} }
                         const box = Array.from(document.querySelectorAll('[role="dialog"],dialog')).filter(d => !boxes.has(d)).pop();
+                        const opened = box || (found && found.closest('[role="dialog"],dialog'));
+                        // What plays is only a stream, so the button in the big view has to give the file.
+                        if ((found || !maybe) && !web(links).length && opened && !(found && F.own(found).length && await take(F.own(found)[0]))) await viaButton([opened]);
                         if (box) {
                             const close = Array.from(box.querySelectorAll('button,[role="button"]')).find(b => /^(close|back|dismiss|x|×)\b/i.test(label(b)) || /close/i.test(b.getAttribute('data-testid') || ''));
                             if (close) close.click();
                             await wait(300);
                         }
                         if (box ? box.isConnected : !found) {
-                            const esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
-                            (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', esc));
-                            document.dispatchEvent(new KeyboardEvent('keyup', esc));
+                            escape();
                             await wait(200);
                         }
                         if (location.href !== place) { history.back(); await wait(400); }
@@ -1442,26 +1507,30 @@ object JsOrchestratorEngine {
                     (async () => {
                         let el = p.el;
                         if (!el.isConnected && p.src) el = Array.from(document.images).find(i => (i.currentSrc || i.src) === p.src) || el;
-                        let all = inPage && jobs.film ? jobs.film.links.slice() : F.links(el).concat(p.video ? F.own(p.video) : []);
-                        if (!all.length && !inPage && el.isConnected) all = await probe(el);
-                        job.links = Array.from(new Set(all));
-                        if (!job.links.length) throw 0;
-                        // Only the page itself can read what it keeps in its memory.
-                        if (inPage || !web(job.links).length) for (const u of job.links) {
-                            try {
-                                const mine = /^blob:/.test(u) || new URL(u).origin === location.origin;
-                                const r = await fetch(u, { credentials: mine ? 'include' : 'omit' });
-                                const blob = r.ok ? await r.blob() : null;
-                                if (!blob || blob.size > 80e6 || blob.size < 1000 || /^(text|image|application\/json)/.test(blob.type)) continue;
-                                job.data = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(String(f.result).split(',')[1] || ''); f.onerror = no; f.readAsDataURL(blob); });
-                                break;
-                            } catch (e) {}
+                        job.links = inPage && jobs.film ? jobs.film.links.slice() : F.links(el).concat(p.video ? F.own(p.video) : []);
+                        const add = list => { job.links = Array.from(new Set(job.links.concat(list))); };
+                        add([]);
+                        const before = web(job.links).join();
+                        if (!web(job.links).length && !inPage) {
+                            // Only the page itself can read what it keeps in its memory.
+                            for (const u of job.links) if (await take(u)) return;
+                            if (!maybe && el.isConnected) await viaButton(around(el));
+                            if (!job.data && !web(job.links).length && el.isConnected) add(await probe(el));
                         }
-                        if (inPage && !job.data) throw 0;
+                        if (inPage) {
+                            for (const u of job.links.slice(0, 4)) if (await take(u)) return;
+                            if (el.isConnected) await viaButton(around(el));
+                            if (!job.data && web(job.links).join() === before && el.isConnected) add(await probe(el));
+                            if (!job.data && web(job.links).join() === before) throw 0;
+                        }
+                        if (!job.data && !job.links.length) throw 0;
+                        if (!job.data && !web(job.links).length) for (const u of job.links) if (await take(u)) return;
                     })().then(() => { p.data = job.data || p.data; job.state = 'OK'; }, () => { job.state = 'FAILED'; });
                 }
                 const job = jobs[key];
-                return JSON.stringify({ state: job.state, links: web(job.links), size: job.data.length });
+                // The still can have been read from the same number since then.
+                if (job.state === 'OK' && job.data) p.data = job.data;
+                return JSON.stringify({ state: job.state, links: web(job.links), size: job.data.length, why: Array.from(new Set(job.why)).slice(-4).join(', ') });
             })();
         """.trimIndent()
     }

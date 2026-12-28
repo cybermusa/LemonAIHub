@@ -75,6 +75,7 @@ import com.lemonai.hub.databinding.PopupAddBinding
 import com.lemonai.hub.databinding.SheetConnectorsBinding
 import com.lemonai.hub.databinding.SheetModeBinding
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,11 +84,13 @@ import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
@@ -1989,30 +1992,116 @@ class MainActivity : AppCompatActivity() {
     /** Returns the name to use in the text, or null when there is no video behind [id]. */
     private suspend fun videoFrom(wv: WebView, id: String, maybe: Boolean): String? {
         val still = if (maybe) null else pictureFrom(wv, id)
-        val state = grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = false, maybe = maybe) }
+        val state = filmState(wv, id, inPage = false, maybe = maybe)
         if (maybe && state.optString("state") != "OK") return null
-        val links = state.optJSONArray("links").let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
+        val links = linksIn(state)
         if (still == null && links.isEmpty() && state.optInt("size") == 0) return null
         val name = Videos.newId()
         val page = wv.url.orEmpty()
         withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, page, links, still) }
         if (maybe) pictureFrom(wv, id)?.let { withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, page, links, it) } }
-        if (links.isNotEmpty() && loadVideo(name) { if (it > 0) setStepNote("Loading the video, $it%") } != null) return name
-        val inPage = if (links.isEmpty()) grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = false) }
-        else grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage = true) }
-        dataFrom(wv, id, inPage.optInt("size"))?.let { bytes ->
-            withContext(Dispatchers.IO) { Videos.save(applicationContext, name, bytes.inputStream()) }
-        }
+        getVideo(wv, id, name, state) { if (it > 0) setStepNote("Loading the video, $it%") }
         return name
     }
 
+    /** Asks the page for video [id]. A download that this starts there goes to the links. */
+    private suspend fun filmState(wv: WebView, id: String, inPage: Boolean, maybe: Boolean = false): JSONObject {
+        val own = pages.firstOrNull { it.web === wv }
+        own?.grabbed = ""
+        own?.grabbing = true
+        val state = try {
+            grabState(wv) { JsOrchestratorEngine.buildGrabFilmJs(id, inPage, maybe) }
+        } finally {
+            own?.grabbing = false
+        }
+        own?.grabbed?.takeIf { it.startsWith("https:") }?.let { state.put("links", JSONArray(listOf(it) + linksIn(state))) }
+        return state
+    }
+
+    private fun linksIn(state: JSONObject) = state.optJSONArray("links").let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
+
+    /** Gets the file of video [name] in one of all the ways there are. [first] is what the page said about number [id] of it. */
+    private suspend fun getVideo(wv: WebView, id: String, name: String, first: JSONObject, onPart: (Int) -> Unit): File? {
+        val links = linksIn(first)
+        if (links.isNotEmpty()) loadVideo(name, onPart)?.let { return it }
+        val linkWhy = Videos.why[name].orEmpty()
+        // The page can read what the app may not, and it has a download button.
+        val state = filmState(wv, id, inPage = links.isNotEmpty())
+        dataFrom(wv, id, state.optInt("size"))?.let { bytes ->
+            withContext(Dispatchers.IO) { Videos.save(applicationContext, name, bytes.inputStream()) }?.let { return it }
+        }
+        val more = linksIn(state) - links.toSet()
+        if (more.isNotEmpty()) {
+            withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, wv.url.orEmpty(), more + links, null) }
+            loadVideo(name, onPart)?.let { return it }
+        }
+        Videos.why[name] = listOf(linkWhy, state.optString("why")).filter { it.isNotEmpty() }.joinToString(", ").ifEmpty { "no address" }
+        return null
+    }
+
+    /** Opens the chat of video [name] at its AI and takes the video from there once more, because links end after some days. */
+    private suspend fun videoAgain(name: String, onPart: (Int) -> Unit): File? {
+        val session = currentSession
+        if (runOf(session)?.quiet == false) {
+            Videos.why[name] = "an answer is on its way"
+            return null
+        }
+        val done = CompletableDeferred<File?>()
+        launchTask(quiet = true) {
+            try {
+                done.complete(findVideo(name, onPart))
+            } finally {
+                done.complete(null)
+            }
+        }
+        val run = runOf(session)
+        try {
+            return done.await()
+        } finally {
+            if (run != null && run in runs) stop(run)
+        }
+    }
+
+    private suspend fun findVideo(name: String, onPart: (Int) -> Unit): File? {
+        fun no(why: String): File? {
+            Videos.why[name] = listOf(Videos.why[name].orEmpty(), why).filter { it.isNotEmpty() }.joinToString(", ")
+            return null
+        }
+        val session = thisChat
+        val muse = EngineConfigStore.IDX_EXTRA
+        val at = session.messages.indexOfFirst { "(vid:$name" in it.text }
+        val message = session.messages.getOrNull(at) ?: return no("no chat")
+        val engine = message.engine
+        if (engine !in 0 until ENGINE_COUNT) return no("no chat")
+        val known = if (engine == muse) page(muse)?.museShows == session.id || (museHas(session) && !pageOf(muse).endsWith(MUSE_ASIDE)) else accountIdOf(session, engine) != null
+        if (!known) return no("chat has no address")
+        // Only Muse shows which answer belongs to which message.
+        if (engine != muse && session.messages.drop(at + 1).any { it.engine == engine }) return no("older answer")
+        val wv = readyPage(engine) ?: return no("page did not open")
+        val asked = session.messages.take(at).lastOrNull { it.isUser }?.text.orEmpty().substringBefore(ChatAdapter.ATTACHED)
+        val place = IN_VIDEO.findAll(message.text).indexOfFirst { it.groupValues[1] == name }
+        for (tick in 0 until 20) {
+            delay(700)
+            val text = readSnapshot(wv, engine, anchorOf(asked)).text
+            val film = PAGE_VIDEO.findAll(text).toList().getOrNull(place)
+            // It can look like a plain picture until it is opened.
+            val found = film ?: if (tick > 8 && engine == muse) PAGE_PICTURE.findAll(text).toList().getOrNull(place) else null
+            val id = found?.groupValues?.get(2) ?: continue
+            val state = filmState(wv, id, inPage = false, maybe = film == null)
+            val links = linksIn(state)
+            if (links.isNotEmpty()) withContext(Dispatchers.IO) { Videos.remember(applicationContext, name, wv.url.orEmpty(), links, null) }
+            return getVideo(wv, id, name, state, onPart)
+        }
+        return no("not on the page")
+    }
+
     /** Gets the video from its links. Null when they do not work, or do not work any more. */
-    private suspend fun loadVideo(id: String, onPart: (Int) -> Unit): File? = withTimeoutOrNull(180_000) {
+    private suspend fun loadVideo(id: String, onPart: (Int) -> Unit): File? = withTimeoutOrNull(280_000) {
         val scope = this
         var shown = 0
         withContext(Dispatchers.IO) {
             Videos.download(applicationContext, id, USER_AGENT) { part ->
-                if (!scope.isActive) throw java.io.InterruptedIOException()
+                scope.ensureActive()
                 if (part >= shown + 5) {
                     shown = part
                     runOnUiThread { if (scope.isActive) onPart(part) }
@@ -2674,23 +2763,29 @@ class MainActivity : AppCompatActivity() {
             action(it)
             return
         }
-        if (!Videos.hasLinks(this, id)) return videoIsGone(id)
+        if (currentSession.messages.any { id in it.media }) return videoIsGone(id, "", action)
+        val name = engines.getOrNull(currentSession.messages.firstOrNull { id in it.text }?.engine ?: -1)?.name ?: "its AI"
         var job: Job? = null
         val wait = MaterialAlertDialogBuilder(this).setTitle("Loading the video").setMessage("One moment")
             .setNegativeButton("Cancel", null).setOnDismissListener { job?.cancel() }.show()
         job = mainScope.launch {
-            val file = loadVideo(id) { if (it > 0) wait.setMessage("$it%") }
+            val part = { it: Int -> if (it > 0) wait.setMessage("$it%") }
+            Videos.why.remove(id)
+            val file = (if (Videos.hasLinks(this@MainActivity, id)) loadVideo(id, part) else null) ?: run {
+                wait.setMessage("Getting it again from $name")
+                videoAgain(id, part)
+            }
             job = null
             wait.dismiss()
             chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
             if (file != null) {
                 tidyStorage(keep = file)
                 action(file)
-            } else videoIsGone(id)
+            } else videoIsGone(id, Videos.why[id].orEmpty(), action)
         }
     }
 
-    private fun videoIsGone(id: String) {
+    private fun videoIsGone(id: String, why: String, action: (File) -> Unit) {
         if (currentSession.messages.any { id in it.media }) {
             MaterialAlertDialogBuilder(this)
                 .setTitle("The copy in the app is gone")
@@ -2699,11 +2794,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val engine = currentSession.messages.firstOrNull { id in it.text }?.engine ?: -1
+        val name = engines.getOrNull(engine)?.name ?: "The AI"
         MaterialAlertDialogBuilder(this)
             .setTitle("The video could not be loaded")
-            .setMessage("Check your internet connection. The link of the video may also have ended. It is still in the chat on the AI's own page.")
+            .setMessage(
+                if (why.startsWith(Pictures.OFFLINE)) "Your phone has no internet connection right now."
+                else "$name did not give the video file to the app. The video is still safe in this chat on $name's own page, and you can play it there." +
+                    if (why.isEmpty()) "" else "\n\nReason: $why"
+            )
             .setNegativeButton("Close", null)
-            .apply { if (engine >= 0) setPositiveButton("Open ${engines[engine].name}") { _, _ -> showEngineLayer(engine) } }
+            .setNeutralButton("Try again") { _, _ -> withVideo(id, action) }
+            .apply {
+                if (engine >= 0) setPositiveButton("Open $name") { _, _ ->
+                    showChatOn(frontPage(engine))
+                    showEngineLayer(engine)
+                }
+            }
             .show()
     }
 
@@ -3852,6 +3958,7 @@ class MainActivity : AppCompatActivity() {
 
         /** A picture as the page script writes it, with the size at the end. */
         val PAGE_PICTURE = Regex("!\\[([^\\]\\n]*)]\\(lime:(\\d+)( \"\\d+x\\d+\")?\\)")
+        val IN_VIDEO = Regex("\\(vid:([0-9a-f]{40})")
         val PAGE_VIDEO = Regex("!\\[([^\\]\\n]*)]\\(film:(\\d+)( \"\\d+x\\d+\")?\\)")
         /** Shown when a video cannot be brought here. */
         const val ELSEWHERE = "\n\n<LimeFrame/>\n\n"

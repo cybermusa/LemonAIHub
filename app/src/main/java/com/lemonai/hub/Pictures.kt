@@ -32,6 +32,7 @@ object Pictures {
     private const val MAX_BYTES = 40 * 1024 * 1024
     /** Pictures are kept as they came, in full size. Only huge ones get smaller. */
     private const val KEEP_BYTES = 30 * 1024 * 1024
+    const val OFFLINE = "no internet"
     private const val MAX_SIDE = 4096
     private val name = Regex("[0-9a-f]{40}")
     private val inText = Regex("\\((?:pic|vid):([0-9a-f]{40})")
@@ -125,7 +126,10 @@ object Pictures {
     }
 
     /** Opens a link the way the page would and gives [read] its content and length. */
-    fun <T> open(url: String, userAgent: String, referer: String, accept: String, read: (InputStream, Long) -> T?): T? {
+    fun <T> open(
+        url: String, userAgent: String, referer: String, accept: String,
+        from: Long = 0, onProblem: (String) -> Unit = {}, read: (InputStream, Long) -> T?
+    ): T? {
         var at = url
         return try {
             repeat(6) {
@@ -138,12 +142,16 @@ object Pictures {
                     c.setRequestProperty("User-Agent", userAgent)
                     c.setRequestProperty("Referer", referer)
                     c.setRequestProperty("Accept", accept)
+                    if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
                     CookieManager.getInstance().getCookie(at)?.let { cookies -> c.setRequestProperty("Cookie", cookies) }
                     if (c.responseCode in 300..399) {
                         at = URL(URL(at), c.getHeaderField("Location") ?: return null).toString()
                         return@repeat
                     }
-                    if (c.responseCode != 200) return null
+                    if (c.responseCode != (if (from > 0) 206 else 200)) {
+                        onProblem("link ${c.responseCode}")
+                        return null
+                    }
                     // Google answers with the address of the next step as plain text.
                     if (c.contentType.orEmpty().startsWith("text/plain") && isGoogle(at)) {
                         val next = c.inputStream.use { it.readBytes(8192) }.trim()
@@ -157,7 +165,8 @@ object Pictures {
                 }
             }
             null
-        } catch (_: java.io.IOException) {
+        } catch (e: java.io.IOException) {
+            onProblem(if (e is java.net.UnknownHostException) OFFLINE else "link broke off")
             null
         }
     }

@@ -19,7 +19,7 @@ object Storage {
     }
 
     private fun pictures(context: Context) = Pictures.dir(context).listFiles().orEmpty().toList()
-    private fun videos(context: Context) = File(context.cacheDir, "videos").listFiles().orEmpty().toList()
+    private fun videos(context: Context) = Videos.dir(context).listFiles().orEmpty().toList()
     private fun zips(context: Context) =
         File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "LimeAI").listFiles().orEmpty().toList()
 
@@ -30,7 +30,7 @@ object Storage {
         val web = context.dataDir.listFiles { f -> f.name.startsWith("app_webview") }.orEmpty().sumOf(::sizeOf)
         return Use(
             pictures(context).sumOf { it.length() }, videos, zips(context).sumOf { it.length() },
-            web + sizeOf(context.cacheDir) - videos,
+            web + sizeOf(context.cacheDir),
             context.filesDir.listFiles { f -> f.isFile }.orEmpty().sumOf { it.length() }
         )
     }

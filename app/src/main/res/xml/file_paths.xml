@@ -3,4 +3,5 @@
     <external-files-path name="generated_zips" path="." />
     <cache-path name="shared_cache" path="." />
     <files-path name="projects" path="projects/" />
+    <files-path name="videos" path="videos/" />
 </paths>

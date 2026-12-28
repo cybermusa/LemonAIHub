@@ -8,12 +8,13 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.UUID
 
 /**
- * Videos from answers. The still and the links are kept with the pictures. The video itself is in
- * the cache, and [Storage] sees to it that videos never fill the phone.
+ * Videos from answers. The still and the links are kept with the pictures. The videos are in
+ * their own folder, and [Storage] sees to it that videos never fill the phone.
  */
 object Videos {
     private const val MAX_ONE = 200L * 1024 * 1024
@@ -21,7 +22,17 @@ object Videos {
     private val name = Regex("[0-9a-f]{40}")
     private val types = mapOf("mp4" to "video/mp4", "webm" to "video/webm", "mov" to "video/quicktime")
 
-    private fun dir(context: Context) = File(context.cacheDir, "videos").apply { mkdirs() }
+    /** Not in the cache, because Android empties that when it wants. */
+    @Synchronized
+    fun dir(context: Context): File {
+        val dir = File(context.filesDir, "videos").apply { mkdirs() }
+        val old = File(context.cacheDir, "videos")
+        if (old.exists()) {
+            old.listFiles().orEmpty().forEach { it.renameTo(File(dir, it.name)) }
+            old.delete()
+        }
+        return dir
+    }
 
     private fun linksFile(context: Context, id: String) = File(Pictures.dir(context).apply { mkdirs() }, "$id.links")
 
@@ -53,46 +64,81 @@ object Videos {
 
     fun hasLinks(context: Context, id: String) = linksFile(context, id).let { it.exists() && it.readLines().size > 1 }
 
-    /** Loads the video from its links. [onPart] gets the percentage, or -1, and ends it by throwing. */
+    /** Loads the video from its links, and goes on where it stopped when the connection breaks. [onPart] gets the percentage, or -1. */
     fun download(context: Context, id: String, userAgent: String, onPart: (Int) -> Unit): File? {
         val lines = linksFile(context, id).takeIf { it.exists() }?.readLines().orEmpty()
-        return lines.drop(1).firstNotNullOfOrNull { link ->
-            Pictures.open(link, userAgent, lines[0], "video/*,*/*;q=0.8") { input, length ->
-                if (length > MAX_ONE) null else save(context, id, input, length, onPart)
-            }
-        }
-    }
-
-    /** Returns null, and keeps nothing, when [input] is not a video or ends too early. */
-    fun save(context: Context, id: String, input: InputStream, length: Long = -1, onPart: (Int) -> Unit = {}): File? {
         val part = File(dir(context), "$id.part")
-        var done = 0L
-        var head = ByteArray(0)
         try {
-            part.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    if (head.size < 12) {
-                        head += buffer.copyOf(minOf(n, 12))
-                        if (head.size >= 12 && kind(head) == null) return null
+            for (link in lines.drop(1)) {
+                part.delete()
+                for (round in 0 until 4) {
+                    val from = part.length()
+                    val end = Pictures.open(link, userAgent, lines[0], "video/*,*/*;q=0.8", from, { why[id] = it }) { input, length ->
+                        copy(part, input, from, length, onPart)
                     }
-                    out.write(buffer, 0, n)
-                    done += n
-                    if (done > MAX_ONE) return null
-                    onPart(if (length > 0) (done * 100 / length).toInt() else -1)
+                    if (end == End.WHOLE) keep(context, id, part)?.let { return it }
+                    if (end == End.WRONG || (end == null && from == 0L)) break
+                    if (end == null) part.delete()
+                    why[id] = "link broke off"
                 }
             }
-            val kind = kind(head) ?: return null
-            if (length > 0 && done < length) return null
-            val file = File(dir(context), "$id.$kind")
-            if (!part.renameTo(file)) return null
-            takeStill(context, id, file)
-            return file
+            return null
         } finally {
             part.delete()
         }
+    }
+
+    /** What went wrong the last time, in a few words for a screenshot. */
+    val why = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private enum class End { WHOLE, CUT, WRONG }
+
+    /** Returns null, and keeps nothing, when [input] is not a video or ends too early. */
+    fun save(context: Context, id: String, input: InputStream, length: Long = -1): File? {
+        val part = File(dir(context), "$id.part")
+        part.delete()
+        try {
+            return if (copy(part, input, 0, length) {} == End.WHOLE) keep(context, id, part) else null
+        } finally {
+            part.delete()
+        }
+    }
+
+    /** Adds [input] to [part], which has [from] bytes already. [length] is what is still to come, or -1. */
+    private fun copy(part: File, input: InputStream, from: Long, length: Long, onPart: (Int) -> Unit): End {
+        if (from + length > MAX_ONE) return End.WRONG
+        var done = 0L
+        var head = ByteArray(0)
+        FileOutputStream(part, from > 0).use { out ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = try {
+                    input.read(buffer)
+                } catch (_: java.io.IOException) {
+                    return End.CUT
+                }
+                if (n < 0) break
+                if (from == 0L && head.size < 12) {
+                    head += buffer.copyOf(minOf(n, 12))
+                    if (head.size >= 12 && kind(head) == null) return End.WRONG
+                }
+                out.write(buffer, 0, n)
+                done += n
+                if (from + done > MAX_ONE) return End.WRONG
+                onPart(if (length > 0) ((from + done) * 100 / (from + length)).toInt() else -1)
+            }
+        }
+        return if (length > 0 && done < length) End.CUT else End.WHOLE
+    }
+
+    private fun keep(context: Context, id: String, part: File): File? {
+        val head = ByteArray(12)
+        val kind = part.inputStream().use { if (it.read(head) < 12) null else kind(head) } ?: return null
+        val file = File(dir(context), "$id.$kind")
+        if (!part.renameTo(file)) return null
+        takeStill(context, id, file)
+        why.remove(id)
+        return file
     }
 
     private fun kind(head: ByteArray): String? = when {

@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 and newer. The GitHub sign-in must not leave this phone. -->
+<!-- Android 12 and newer. The GitHub sign-in must not leave this phone. With pictures and videos the chats would be too big to be kept in the cloud at all. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="limeai_github_prefs.xml" />
+        <exclude domain="file" path="pictures/" />
+        <exclude domain="file" path="videos/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="limeai_github_prefs.xml" />
