@@ -79,7 +79,9 @@ object ChatSessionStore {
                             zipSaved = m.optBoolean("zipSaved", false),
                             summary = m.optString("summary", ""),
                             details = m.optString("details", ""),
-                            engine = m.optInt("engine", -1)
+                            engine = m.optInt("engine", -1),
+                            steps = (m.optJSONArray("steps") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) } },
+                            heading = m.optString("heading", "")
                         )
                     )
                 }
@@ -154,6 +156,8 @@ object ChatSessionStore {
                     mo.put("summary", m.summary)
                     mo.put("details", m.details)
                     mo.put("engine", m.engine)
+                    if (m.steps.isNotEmpty()) mo.put("steps", JSONArray(m.steps))
+                    if (m.heading.isNotEmpty()) mo.put("heading", m.heading)
                     msgArr.put(mo)
                 }
                 obj.put("messages", msgArr)

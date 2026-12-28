@@ -49,6 +49,11 @@ class Settings(context: Context) {
         get() = prefs.getString("gemini_model_keyword", "Neon").orEmpty()
         set(v) = prefs.edit().putString("gemini_model_keyword", v.trim()).apply()
 
+    /** The question for notifications comes only once. */
+    var askedToNotify: Boolean
+        get() = prefs.getBoolean("asked_notify", false)
+        set(v) = prefs.edit().putBoolean("asked_notify", v).apply()
+
     /** The language that the microphone listens to, or empty for the one of the phone. */
     var voiceLanguage: String
         get() = prefs.getString("voice_language", "bn-BD").orEmpty()

@@ -27,6 +27,7 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.RecyclerView
+import com.lemonai.hub.databinding.ItemAppBinding
 import com.lemonai.hub.databinding.ItemChatMessageBinding
 import com.lemonai.hub.databinding.ItemChoiceBinding
 import com.lemonai.hub.databinding.ItemCodeBlockBinding
@@ -42,9 +43,9 @@ data class ProgressStep(val title: String, val sub: String, val state: StepState
 /** What the AIs are doing right now, shown under the last message. At most three steps. */
 data class Progress(val steps: List<ProgressStep>, val canSkip: Boolean)
 
-/** An answer while it is being written. [activity] is what the AI's page says about its work. */
+/** An answer while it is being written. [steps] is what the AI said about its work, and [now] what it does at this moment. */
 data class Live(
-    val engine: Int, val name: String, val text: String = "", val activity: List<String> = emptyList(),
+    val engine: Int, val name: String, val text: String = "", val steps: List<String> = emptyList(), val now: String = "",
     val next: String = "", val canSkip: Boolean = false
 )
 
@@ -59,6 +60,7 @@ class ChatAdapter(
     private val onSkip: () -> Unit,
     private val onPicture: (String, String) -> Unit,
     private val onOpenSite: (Int) -> Unit,
+    private val onOpenApp: (Int, String) -> Unit,
     private val onLiveDrawn: () -> Unit,
     private val onSavePicture: (String) -> Unit,
     private val onVideo: (String, String) -> Unit,
@@ -80,13 +82,20 @@ class ChatAdapter(
             val before = live
             live = value
             b.tvLiveName.text = value.name
-            b.tvLiveActivity.text = value.activity.joinToString("\n")
-            b.tvLiveActivity.isVisible = value.activity.isNotEmpty()
+            val writing = value.text.isNotEmpty()
+            // Notes such as "Attaching a file" are part of the list while they last.
+            val steps = if (writing || value.now.isBlank() || value.now in value.steps || Thoughts.isGeneral(value.now)) value.steps else value.steps + value.now
+            b.liveThinking.isVisible = !writing || steps.isNotEmpty()
+            b.liveThinking.show(THINKING, steps, working = !writing, preview = !writing, open = liveOpen)
+            b.liveThinking.onToggle = { liveOpen = it }
+            b.liveTail.isVisible = writing
+            b.tvLiveNow.text = value.now
             b.tvLiveNext.text = value.next
             b.tvLiveNext.isVisible = value.next.isNotEmpty()
             b.btnLiveSkip.isVisible = value.canSkip
             b.btnLiveSkip.setOnClickListener { onSkip() }
             if (before == null || before.engine != value.engine || value.text.isEmpty()) {
+                b.root.removeCallbacks(step)
                 shown = 0
                 drawn = emptyList()
                 b.liveBody.removeAllViews()
@@ -133,6 +142,9 @@ class ChatAdapter(
     }
 
     private val expanded = mutableSetOf<Long>()
+    /** Answers whose steps are open, and whether those of the answer in progress are. */
+    private val stepsOpen = mutableSetOf<Long>()
+    private var liveOpen = false
     private var progress: Progress? = null
     private var live: Live? = null
     private var liveHolder: LiveHolder? = null
@@ -141,9 +153,18 @@ class ChatAdapter(
     fun endLive(): Boolean {
         if (live == null) return false
         live = null
+        if (liveOpen) items.lastOrNull()?.let { stepsOpen += it.id }
+        liveOpen = false
         notifyItemChanged(items.size - 1)
         if (items.size > 1) notifyItemChanged(items.size - 2)
         return true
+    }
+
+    /** Another chat is shown now. The caller draws the list again. */
+    fun clearWork() {
+        progress = null
+        live = null
+        liveOpen = false
     }
 
     /** The answer so far takes the place of the steps. */
@@ -271,6 +292,13 @@ class ChatAdapter(
             b.ivExpand.animate().rotation(if (nowOpen) 90f else 0f).setDuration(150).start()
         }
 
+        b.thinking.isVisible = msg.steps.isNotEmpty()
+        if (msg.steps.isNotEmpty()) {
+            val title = msg.heading.ifEmpty { if (msg.steps.size == 1) "Thought it through in 1 step" else "Thought it through in ${msg.steps.size} steps" }
+            b.thinking.show(title, msg.steps, working = false, preview = false, open = msg.id in stepsOpen)
+            b.thinking.onToggle = { if (it) stepsOpen += msg.id else stepsOpen -= msg.id }
+        }
+
         renderBody(b, msg, answered)
 
         val zip = msg.zipFile?.takeIf { it.exists() }
@@ -334,6 +362,13 @@ class ChatAdapter(
                     row.tvChoice.text = ctx.getString(R.string.open_on_site, EngineConfigStore.defaults[msg.engine].name)
                     row.root.setOnClickListener { onOpenSite(msg.engine) }
                     box.addView(row.root)
+                }
+                is MarkdownText.App -> if (msg.engine >= 0) {
+                    val card = ItemAppBinding.inflate(inflater, box, false)
+                    card.tvAppName.text = segment.title.ifEmpty { "App by ${EngineConfigStore.defaults[msg.engine].name}" }
+                    card.root.setOnClickListener { onOpenApp(msg.engine, segment.title) }
+                    card.btnOpenApp.setOnClickListener { onOpenApp(msg.engine, segment.title) }
+                    box.addView(card.root)
                 }
                 is MarkdownText.Ask -> box.addView(ask(ctx, segment, "${msg.id}/$at"))
                 is MarkdownText.Choices -> {
@@ -642,6 +677,7 @@ class ChatAdapter(
     }
 
     private companion object {
+        const val THINKING = "Thinking it through"
         const val MAX_TYPED = 12_000
         const val MAX_LINES = 200
     }

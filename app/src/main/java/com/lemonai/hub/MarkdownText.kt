@@ -46,6 +46,9 @@ object MarkdownText {
     /** A part of the answer that only works on the AI's own page, such as a small app. */
     data object Elsewhere : Segment
 
+    /** An app or a document that the AI made. It opens on the AI's page. */
+    data class App(val title: String) : Segment
+
     const val WRITING = "writing"
     private val fence = Regex("(?m)^[ \\t]*(`{3,})([\\w+#.-]*)[^\\n]*\\n([\\s\\S]*?)^[ \\t]*\\1[ \\t]*$")
     private val fileHeader =
@@ -75,7 +78,7 @@ object MarkdownText {
     // Gemini's tags. An attribute value may hold any character, even ">".
     private const val ATTRS = "(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?"
     private const val KNOWN = "lmdx|Sequence|Steps|Step|Timeline|TimelineEvent|ElicitationsGroup|Elicitations|Elicitation|" +
-        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeAsk|LimeForm|LimeField|LimeOption|LimeFrame"
+        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeAsk|LimeForm|LimeField|LimeOption|LimeFrame|LimeApp"
     private val attr = Regex("([A-Za-z_][\\w-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
     private val choiceTag = Regex(
         "<(ElicitationsGroup|Elicitations)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)|<FollowUp\\b($ATTRS)(?:/>|>[\\s\\S]*?</FollowUp\\s*>)"
@@ -84,7 +87,12 @@ object MarkdownText {
     private val pictureTag = Regex("<(Image|Carousel|TemplateWidget)\\b$ATTRS(?:/>|>[\\s\\S]*?</\\1\\s*>)")
     private val stepTag = Regex("<(Step|TimelineEvent)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)")
     private val stepsTag = Regex("<(Sequence|Steps|Timeline)\\b$ATTRS>([\\s\\S]*?)</\\1\\s*>")
-    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>")
+    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>|<LimeApp\\b($ATTRS)/>")
+    private val appTag = Regex("<LimeApp\\b($ATTRS)/>")
+    /** Older versions wrote the name of an app as a heading over an empty frame. */
+    private val namedFrame = Regex("(?m)^#{1,6} ([^\\n]{2,140})\\n+<LimeFrame/>")
+    /** Older versions took the user's own answer with its two buttons for a question. */
+    private val answered = Regex("^(?:you )?responded to \\d+ question", RegexOption.IGNORE_CASE)
     private val fieldTag = Regex("<LimeField\\b($ATTRS)>([\\s\\S]*?)</LimeField>")
     private val formOption = Regex("<LimeOption\\b($ATTRS)/>")
     private val picture = Regex("!\\[([^\\]\\n]*)]\\((pic|vid):([0-9a-f]{40}|)(?: \"(\\d+)x(\\d+)\")?\\)")
@@ -146,14 +154,16 @@ object MarkdownText {
     }
 
     private fun addText(out: MutableList<Segment>, source: String) {
-        val text = hide(source)
+        val text = namedFrame.replace(hide(source)) { "<LimeApp title=\"${it.groupValues[1].replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;").replace("*", "")}\"/>" }
         var pos = 0
         for (m in ownTag.findAll(text)) {
             addWithChoices(out, text.substring(pos, m.range.first))
             pos = m.range.last + 1
             if (m.value.startsWith("<LimeForm")) toForm(m.groupValues[2], m.groupValues[3]).let { if (it.fields.isNotEmpty()) out.add(it) }
-            else if (m.value.startsWith("<LimeAsk")) toAsk(m).let { if (it.options.isNotEmpty()) out.add(it) }
-            else if (m.value.startsWith("<LimeFrame")) { if (out.lastOrNull() != Elsewhere) out.add(Elsewhere) }
+            else if (m.value.startsWith("<LimeAsk")) toAsk(m).let { if (it.options.isNotEmpty() && !answered.containsMatchIn(it.question)) out.add(it) }
+            else if (m.value.startsWith("<LimeApp")) out.add(App(attributes(m.groupValues[6])["title"].orEmpty()))
+            // The empty frame after an app is its preview.
+            else if (m.value.startsWith("<LimeFrame")) { if (out.lastOrNull() != Elsewhere && out.lastOrNull() !is App) out.add(Elsewhere) }
             else {
                 val image = picture.find(m.groupValues[1])
                 val body = parse(show(if (image == null) m.groupValues[1] else m.groupValues[1].removeRange(image.range)))
@@ -231,6 +241,7 @@ object MarkdownText {
         fun add(text: String) {
             val forms = ownTag.replace(picture.replace(hide(text)) { if (it.groupValues[1].isBlank()) "" else "(${it.groupValues[1]})" }) { m ->
                 if (m.value.startsWith("<LimeAsk")) toAsk(m).let { q -> "\n\n${q.question}\n${q.options.mapIndexed { i, o -> "${i + 1}. $o" }.joinToString("\n")}" }
+                else if (m.value.startsWith("<LimeApp")) attributes(m.groupValues[6])["title"].orEmpty()
                 else if (!m.value.startsWith("<LimeForm")) m.value
                 else toForm(m.groupValues[2], m.groupValues[3]).fields.joinToString("\n\n", "\n\n", "\n\n") { f ->
                     (listOf(f.label) + f.options.map { "- $it" }).filter { it.isNotEmpty() }.joinToString("\n")
@@ -272,7 +283,16 @@ object MarkdownText {
         return (text + left.joinToString("") { "\n\n" + it.joinToString("\n\n") }).trim()
     }
 
-    private val whole = Regex("<LimeRow>[\\s\\S]*?</LimeRow>|<LimeForm\\b[\\s\\S]*?</LimeForm>|<LimeAsk\\b[\\s\\S]*?</LimeAsk>|<Elicitations>[\\s\\S]*?</Elicitations>|<LimeFrame/>|!?\\[[^\\]\\n]*]\\([^)\\n]*\\)")
+    fun withoutApps(text: String) = appTag.replace(text, "")
+
+    /** The saved Gemini answer only knows that there are apps, and the page, [shown], knows their names. */
+    fun withApps(saved: String, shown: String): String {
+        val left = appTag.findAll(shown).map { it.value }.toMutableList()
+        val text = appTag.replace(saved) { left.removeFirstOrNull() ?: it.value }
+        return (left.joinToString("") { "$it\n\n" } + text).trim()
+    }
+
+    private val whole = Regex("<LimeRow>[\\s\\S]*?</LimeRow>|<LimeForm\\b[\\s\\S]*?</LimeForm>|<LimeAsk\\b[\\s\\S]*?</LimeAsk>|<Elicitations>[\\s\\S]*?</Elicitations>|<LimeFrame/>|<LimeApp\\b[^\\n]*?/>|!?\\[[^\\]\\n]*]\\([^)\\n]*\\)")
 
     /**
      * The beginning of an answer that is still being written: about [length] characters, but never

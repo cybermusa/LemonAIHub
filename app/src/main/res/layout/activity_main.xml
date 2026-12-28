@@ -34,8 +34,12 @@
                     android:contentDescription="Back"
                     android:scaleType="center"/>
                 <TextView
+                    android:id="@+id/tvEngineTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="52dp"
+                    android:ellipsize="end"
+                    android:singleLine="true"
                     android:text="AI accounts"
                     android:textSize="16sp"
                     android:textColor="@color/ink"
@@ -52,6 +56,7 @@
                     android:layout_gravity="end"/>
             </FrameLayout>
             <LinearLayout
+                android:id="@+id/engineTabs"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"

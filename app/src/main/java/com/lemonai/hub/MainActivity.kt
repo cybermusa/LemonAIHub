@@ -2,6 +2,7 @@ package com.lemonai.hub
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -9,9 +10,12 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.Gravity
@@ -72,6 +76,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -110,14 +115,24 @@ class MainActivity : AppCompatActivity() {
     private val chatMessages = mutableListOf<ChatMessage>()
     private val stagedAttachments = mutableListOf<StagedAttachment>()
 
-    private val webViews = arrayOfNulls<WebView>(ENGINE_COUNT)
+    /** The pages that belong to the open chat, one of each AI. A missing one is opened when it is needed. */
+    private val front = arrayOfNulls<Page>(ENGINE_COUNT)
+    private val pages = mutableListOf<Page>()
+
+    /** The chats that are working right now. They go on while the user is somewhere else. */
+    private val runs = mutableListOf<Run>()
+    /** Set in the coroutine of a chat that works, so that everything it calls knows whose work it is. */
+    private val runHere = ThreadLocal<Run?>()
+    /** Chats that got an answer which was not looked at yet. */
+    private val unseen = mutableSetOf<String>()
     private val engineStates = Array(ENGINE_COUNT) { EngineState.LOADING }
     private val engineChecks = arrayOfNulls<Job>(ENGINE_COUNT)
     private var activeEngine = 0
     private var engineLayerOpen = false
+    /** The layer shows one app that an AI made, and not the accounts. */
+    private var appOpen = false
 
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var taskJob: Job? = null
     private var accountListJob: Job? = null
     private val accountListAt = LongArray(ENGINE_COUNT)
     private var accountListOld = false
@@ -126,33 +141,64 @@ class MainActivity : AppCompatActivity() {
     /** Chats that are being deleted from an account right now. */
     private val deleting = mutableSetOf<String>()
 
-    /** Pages that were told to open another address and have not finished yet. */
-    private val loading = BooleanArray(ENGINE_COUNT)
-    /** Pages that a message was sent from since they were opened. */
-    private val used = BooleanArray(ENGINE_COUNT)
-    /** Pages that show something else than a chat, such as the connectors. */
-    private val detour = BooleanArray(ENGINE_COUNT)
-    private val hasFiles = BooleanArray(ENGINE_COUNT)
-
-    /** The chat that the page of Muse shows now, or empty when it shows the main one. */
-    private var museShows = ""
-    /** Where the page was before the last new chat was opened there. */
-    private var museBefore = ""
-
     /** What the Gemini page did not offer last time, so that the note is shown once. */
     private var geminiMissed: List<String> = emptyList()
-    /** An upload that was allowed once: the chat and the repository. The next upload uses it up. */
-    private var allowedOnce: Pair<String, String>? = null
-    private var forceNextStep = false
-    private var steps = listOf<ProgressStep>()
+    /** Uploads that were allowed once: the repository by the number of the chat. The next upload uses it up. */
+    private val allowedOnce = mutableMapOf<String, String>()
 
     /** The answer that is being written right now. */
     private class LiveAnswer(val engine: Int, val next: String, val canSkip: Boolean) {
         var text = ""
-        var activity = emptyList<String>()
+        /** Everything the AI said about its work, and [now] only what it says at this moment. */
+        var steps = emptyList<String>()
+        var now = ""
+        var heading = ""
         var note = ""
     }
-    private var live: LiveAnswer? = null
+
+    /** One page of an AI. Every chat that works has pages of its own, so the chats do not disturb each other. */
+    private class Page(val engine: Int) {
+        var web: AwakeWebView? = null
+        /** It was told to open another address and has not finished yet. */
+        var loading = true
+        /** A message was sent from it since it was opened. */
+        var used = false
+        /** It shows something else than a chat, such as the connectors. */
+        var detour = false
+        var hasFiles = false
+        /** The chat that the page of Muse shows now, or empty when it shows the main one. */
+        var museShows = ""
+        /** Where the page was before the last new chat was opened there. */
+        var museBefore = ""
+        /** The chat that works on it. */
+        var run: Run? = null
+    }
+
+    private class Question(val target: GitHubPublisher.Target, val what: String?, val answer: (Permission) -> Unit)
+
+    /** The work of one chat, from the message to the answer. */
+    private class Run(val session: ChatSession, val quiet: Boolean) {
+        var job: Job? = null
+        val pages = arrayOfNulls<Page>(ENGINE_COUNT)
+        /** The AI whose turn it is. */
+        var turn = -1
+        var steps = listOf<ProgressStep>()
+        var canSkip = false
+        var live: LiveAnswer? = null
+        var skip = false
+        /** A question that waits for a tap of the user. */
+        var question: Question? = null
+    }
+
+    /** The work that calls this, or null when it is called by a tap or for the open chat. */
+    private val work: Run? get() = runHere.get()
+    private val thisChat: ChatSession get() = work?.session ?: currentSession
+    private val onScreen: Boolean get() = thisChat === currentSession
+    private var live: LiveAnswer?
+        get() = (work ?: runOf(currentSession))?.live
+        set(value) { (work ?: runOf(currentSession))?.live = value }
+
+    private fun runOf(session: ChatSession) = runs.firstOrNull { it.session === session }
 
     /** The list stays at the end of a growing answer until the user scrolls away from it. */
     private var follow = true
@@ -169,11 +215,13 @@ class MainActivity : AppCompatActivity() {
     private var shownInNightMode = false
     private var restylePending = false
     private var restyling = false
+    private var leftAtWork = false
 
     private var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingAudioRequest: PermissionRequest? = null
 
-    private val isRunning: Boolean get() = taskJob?.isActive == true
+    /** The open chat is working. */
+    private val isRunning: Boolean get() = runOf(currentSession) != null
 
     // ---------------------------------------------------------------- results
 
@@ -246,13 +294,15 @@ class MainActivity : AppCompatActivity() {
         setupEngineLayer()
         setupSettingsLayer()
         setupBackNavigation()
-        for (i in 0 until ENGINE_COUNT) createWebView(i)
+        for (i in 0 until ENGINE_COUNT) front[i] = newPage(i)
         selectEngineTab(if (settings.mode == MODE_TEAM) 0 else settings.mode)
         renderMode()
         renderSession()
 
         if (savedInstanceState == null) {
             showChatLayer()
+            openFrom(intent)
+            catchUp()
             AppUpdater.checkForUpdate(this, mainScope, showNoUpdateToast = false)
         } else {
             binding.etPrompt.setText(savedInstanceState.getString("prompt").orEmpty())
@@ -281,7 +331,7 @@ class MainActivity : AppCompatActivity() {
             restylePending = false
             return
         }
-        if (isRunning) restylePending = true else restyle()
+        if (runs.isNotEmpty()) restylePending = true else restyle()
     }
 
     /** AppCompat can report one theme change twice, and one restart is enough. */
@@ -297,10 +347,30 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         TaskService.clear(this)
+        // Asked only when it is of use: after the user left the app while an AI was working.
+        if (leftAtWork && !settings.askedToNotify && android.os.Build.VERSION.SDK_INT >= 33 && !TaskService.canNotify(this)) {
+            settings.askedToNotify = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        leftAtWork = false
+    }
+
+    /** A notification was tapped. It belongs to one chat. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFrom(intent)
+    }
+
+    private fun openFrom(intent: Intent) {
+        val id = intent.getStringExtra(TaskService.CHAT) ?: return
+        // Used once, or the chat would open again whenever the look of the app changes.
+        intent.removeExtra(TaskService.CHAT)
+        sessions.firstOrNull { it.id == id }?.let(::openChat)
     }
 
     override fun onStop() {
         super.onStop()
+        leftAtWork = runs.any { !it.quiet }
         // What was understood so far stays in the box.
         if (binding.rowSpeaking.isVisible) endVoice(keep = true)
     }
@@ -313,7 +383,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         mainScope.cancel()
         TaskService.stop(this)
-        webViews.forEach { it?.destroy() }
+        pages.forEach { it.web?.destroy() }
         super.onDestroy()
     }
 
@@ -342,10 +412,10 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                val page = webViews[activeEngine]
+                val page = front[activeEngine]?.web
                 when {
                     binding.drawerLayout.isDrawerOpen(GravityCompat.START) -> binding.drawerLayout.closeDrawers()
-                    engineLayerOpen && page?.canGoBack() == true -> page.goBack()
+                    engineLayerOpen && !appOpen && page?.canGoBack() == true -> page.goBack()
                     binding.projectsLayer.root.isVisible -> projectScreens.back()
                     engineLayerOpen || binding.settingsLayer.isVisible -> showChatLayer()
                     else -> moveTaskToBack(true)
@@ -360,17 +430,22 @@ class MainActivity : AppCompatActivity() {
     private fun showChatLayer() {
         val leftEngines = engineLayerOpen
         engineLayerOpen = false
+        appOpen = false
         binding.settingsLayer.isVisible = false
         binding.projectsLayer.root.isVisible = false
         binding.rootContainer.setBackgroundResource(R.drawable.bg_home)
         binding.chatLayer.bringToFront()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
         renderGreeting()
-        if (leftEngines) for (i in 0 until ENGINE_COUNT) if (detour[i]) load(i, pageOf(i)) else checkEngine(i, 0)
+        if (leftEngines) for (i in 0 until ENGINE_COUNT) front[i]?.let { if (it.detour && it.run == null) load(it, pageOf(i)) else checkEngine(i, 0) }
     }
 
-    private fun showEngineLayer(index: Int) {
+    /** Shows the page of an AI, or with [app] only the app of that name which the AI made there. */
+    private fun showEngineLayer(index: Int, app: String? = null) {
         engineLayerOpen = true
+        appOpen = app != null
+        binding.engineTabs.isVisible = app == null
+        binding.tvEngineTitle.text = if (app == null) "AI accounts" else app.ifEmpty { "App by ${engines[index].name}" }
         selectEngineTab(index)
         binding.settingsLayer.isVisible = false
         binding.projectsLayer.root.isVisible = false
@@ -414,19 +489,108 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
-    /** Returns true, and says so, when an answer is still being made. */
+    /** Returns true, and says so, when the open chat is still working. */
     private fun busy(): Boolean {
-        if (isRunning) toast("Stop the current task first")
+        if (isRunning) toast("This chat is still working. Wait for the answer or stop it.")
         return isRunning
     }
 
     // ---------------------------------------------------------------- AI pages
 
+    /** The page of [engine] for the chat that works here, or the one of the open chat. */
+    private fun page(engine: Int): Page? = work.let { if (it != null) it.pages[engine] else frontPage(engine) }
+    private fun web(engine: Int): WebView? = page(engine)?.web
+
+    private fun frontPage(engine: Int): Page = front[engine] ?: run {
+        makeRoom()
+        newPage(engine).also {
+            front[engine] = it
+            front[activeEngine]?.web?.bringToFront()
+        }
+    }
+
+    /** A page takes a lot of memory, so there are only as many as the phone can hold. */
+    private val maxPages by lazy {
+        val memory = ActivityManager.MemoryInfo().also { (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }.totalMem
+        if (memory < 3_500_000_000) 4 else if (memory < 7_000_000_000) 6 else 8
+    }
+
+    /** Closes a page that nobody needs now when there are too many. Returns false when all are at work. */
+    private fun makeRoom(): Boolean {
+        if (pages.size < maxPages) return true
+        val idle = pages.filter { p ->
+            p.run == null && !(engineLayerOpen && p === front[activeEngine]) && !(p.engine == EngineConfigStore.IDX_CHATGPT && voiceParts != null)
+        }.minByOrNull { if (it.engine == settings.mode) 1 else 0 }
+        // A team keeps the pages of the AIs that had their turn. Their chats are saved and open again.
+        val done = idle ?: pages.firstOrNull { p -> p.run?.let { it.turn != p.engine } == true } ?: return false
+        closePage(done)
+        return true
+    }
+
+    private fun closePage(page: Page) {
+        pages.remove(page)
+        if (front[page.engine] === page) front[page.engine] = null
+        page.run?.let { if (it.pages[page.engine] === page) it.pages[page.engine] = null }
+        page.run = null
+        val web = page.web ?: return
+        page.web = null
+        binding.webViewContainer.removeView(web)
+        // It may still have to press the stop button of its site.
+        Handler(Looper.getMainLooper()).postDelayed({ web.destroy() }, 1500)
+    }
+
+    /** Gives the chat that works here a page of its own. Waits for one when all are at work. */
+    private suspend fun claim(engine: Int): Page {
+        val run = work ?: return frontPage(engine)
+        run.turn = engine
+        run.pages[engine]?.let { return it }
+        var waited = false
+        while (true) {
+            val mine = front[engine]?.takeIf { it.run == null && run.session === currentSession }
+            val page = mine ?: if (makeRoom()) newPage(engine) else null
+            if (page == null) {
+                if (!waited) setStepNote("Waiting until another chat is done")
+                waited = true
+                delay(1000)
+                continue
+            }
+            if (waited) setStepNote("")
+            page.run = run
+            run.pages[engine] = page
+            page.web?.stayAwake(true)
+            if (run.session === currentSession && front[engine] == null) {
+                front[engine] = page
+                front[activeEngine]?.web?.bringToFront()
+            }
+            return page
+        }
+    }
+
+    /** The work is done. The open chat keeps its pages, and the others are closed. */
+    private fun release(run: Run) {
+        for (i in 0 until ENGINE_COUNT) {
+            val page = run.pages[i] ?: continue
+            page.run = null
+            page.web?.stayAwake(false)
+            if (front[i] === page) continue
+            if (front[i] == null) {
+                front[i] = page
+                showChatOn(page)
+            } else closePage(page)
+        }
+    }
+
+    private fun newPage(engine: Int) = Page(engine).also {
+        pages += it
+        openWeb(it)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(i: Int) {
+    private fun openWeb(page: Page) {
+        val i = page.engine
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
-        val wv = WebView(this)
+        val wv = AwakeWebView(this)
         wv.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         )
@@ -448,34 +612,47 @@ class MainActivity : AppCompatActivity() {
         if (i == EngineConfigStore.IDX_EXTRA && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(wv, JsOrchestratorEngine.STAY_AWAKE_JS, setOf("https://muse.ai", "https://*.muse.ai"))
         }
-        wv.webViewClient = engineClient(i)
-        wv.webChromeClient = engineChromeClient(i)
+        wv.webViewClient = engineClient(page)
+        wv.webChromeClient = engineChromeClient(page)
         wv.setDownloadListener { url, userAgent, disposition, mimeType, _ ->
             downloadFromPage(url, userAgent, disposition, mimeType)
         }
-        webViews[i] = wv
-        binding.webViewContainer.addView(wv)
-        loading[i] = true
-        used[i] = false
-        detour[i] = false
-        if (i == EngineConfigStore.IDX_EXTRA) museShows = if (museHas(currentSession)) currentSession.id else ""
-        wv.loadUrl(pageOf(i).substringBefore('#'))
+        page.web = wv
+        binding.webViewContainer.addView(wv, 0)
+        if (page.run != null) wv.stayAwake(true)
+        page.loading = true
+        page.used = false
+        page.detour = false
+        val chat = page.run?.session ?: thisChat
+        if (i == EngineConfigStore.IDX_EXTRA) page.museShows = if (museHas(chat)) chat.id else ""
+        wv.loadUrl(pageOf(i, chat).substringBefore('#'))
     }
 
-    /** The address that belongs to the open chat. */
-    private fun pageOf(i: Int, session: ChatSession = currentSession) = session.engineUrls.getOrNull(i)?.ifBlank { null } ?: engines[i].url
+    /** The address that belongs to the chat. */
+    private fun pageOf(i: Int, session: ChatSession = thisChat) = session.engineUrls.getOrNull(i)?.ifBlank { null } ?: engines[i].url
 
-    private fun load(i: Int, url: String) {
-        val wv = webViews[i] ?: return
-        loading[i] = true
-        used[i] = false
-        detour[i] = false
-        hasFiles[i] = false
-        if (i == EngineConfigStore.IDX_EXTRA) museShows = ""
-        setEngineState(i, EngineState.LOADING)
+    private fun load(i: Int, url: String) = page(i)?.let { load(it, url) }
+
+    private fun load(page: Page, url: String) {
+        val wv = page.web ?: return
+        // Only the chat that works on a page may move it.
+        if (page.run != null && page.run !== work) return
+        page.loading = true
+        page.used = false
+        page.detour = false
+        page.hasFiles = false
+        if (page.engine == EngineConfigStore.IDX_EXTRA) page.museShows = ""
+        if (page === front[page.engine]) setEngineState(page.engine, EngineState.LOADING)
         // The old page stays for a moment and would swallow a message that is typed too early.
         wv.evaluateJavascript("window.__limeOld = true", null)
         wv.loadUrl(url.substringBefore('#'))
+    }
+
+    /** Opens the open chat on [page], unless it is there already. */
+    private fun showChatOn(page: Page) {
+        if (page.run != null || shows(page, pageOf(page.engine, currentSession))) return
+        load(page, pageOf(page.engine, currentSession))
+        if (page.engine == EngineConfigStore.IDX_EXTRA && museHas(currentSession)) page.museShows = currentSession.id
     }
 
     private fun placeOf(url: String) = url.substringBefore('#').trimEnd('/')
@@ -489,49 +666,52 @@ class MainActivity : AppCompatActivity() {
 
     private fun hostOf(url: String) = Uri.parse(url).host.orEmpty().removePrefix("www.")
 
-    /** True when page [i] already shows what [url] would open, so that nothing has to load. */
-    private fun shows(i: Int, url: String): Boolean {
+    /** True when [page] already shows what [url] would open, so that nothing has to load. */
+    private fun shows(page: Page, url: String): Boolean {
+        val i = page.engine
         // A new chat of Muse is opened there with the first message. See [readyMuse].
-        if (i == EngineConfigStore.IDX_EXTRA) return !detour[i] && (!museHas(currentSession) || museShows == currentSession.id)
-        val now = webViews[i]?.url.orEmpty()
+        if (i == EngineConfigStore.IDX_EXTRA) return !page.detour && (!museHas(currentSession) || page.museShows == currentSession.id)
+        val now = page.web?.url.orEmpty()
         val wanted = chatIdIn(i, url)
-        return !detour[i] && hostOf(now) == hostOf(url) && chatIdIn(i, now) == wanted && (wanted != null || !used[i])
+        return !page.detour && hostOf(now) == hostOf(url) && chatIdIn(i, now) == wanted && (wanted != null || !page.used)
     }
 
-    private fun engineClient(i: Int) = object : WebViewClient() {
+    private fun engineClient(page: Page) = object : WebViewClient() {
         /** Links to other apps would only show an error page here. */
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
             request?.url?.scheme.orEmpty().lowercase() !in setOf("http", "https", "about", "blob", "data")
 
         override fun onPageFinished(view: WebView?, url: String?) {
-            if (view == null || view !== webViews[i]) return
-            checkEngine(i, 1500)
-            // Fetched early, so the list is ready when the side menu opens.
-            loading[i] = false
-            if (i == settings.mode) refreshAccountChats(force = false)
+            if (view == null || view !== page.web) return
+            page.loading = false
+            if (page === front[page.engine]) {
+                checkEngine(page.engine, 1500)
+                // Fetched early, so the list is ready when the side menu opens.
+                if (page.engine == settings.mode) refreshAccountChats(force = false)
+            }
             CookieManager.getInstance().flush()
         }
 
         /** Four AI pages use a lot of memory. If Android ends one of them, open it again. */
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-            if (view == null || view !== webViews[i]) return true
+            if (view == null || view !== page.web) return true
             binding.webViewContainer.removeView(view)
-            webViews[i] = null
+            page.web = null
             view.destroy()
-            setEngineState(i, EngineState.LOADING)
+            if (page === front[page.engine]) setEngineState(page.engine, EngineState.LOADING)
             binding.root.postDelayed({
-                if (!isDestroyed && webViews[i] == null) {
-                    createWebView(i)
-                    webViews[activeEngine]?.bringToFront()
+                if (!isDestroyed && page.web == null && page in pages) {
+                    openWeb(page)
+                    front[activeEngine]?.web?.bringToFront()
                 }
             }, 1000)
             return true
         }
     }
 
-    private fun engineChromeClient(i: Int) = object : WebChromeClient() {
+    private fun engineChromeClient(page: Page) = object : WebChromeClient() {
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
-            if (i != activeEngine) return
+            if (page !== front[activeEngine]) return
             binding.engineProgress.progress = newProgress
             binding.engineProgress.visibility = if (newProgress < 100) View.VISIBLE else View.INVISIBLE
         }
@@ -599,7 +779,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnCloseEngines.setOnClickListener { showChatLayer() }
         binding.btnEngineReload.setOnClickListener {
             setEngineState(activeEngine, EngineState.LOADING)
-            webViews[activeEngine]?.reload()
+            front[activeEngine]?.web?.reload()
         }
         engineTabs().forEachIndexed { i, tab -> tab.setOnClickListener { selectEngineTab(i) } }
     }
@@ -608,7 +788,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectEngineTab(index: Int) {
         activeEngine = index
-        webViews[index]?.bringToFront()
+        frontPage(index).web?.bringToFront()
         binding.engineProgress.visibility = View.INVISIBLE
         styleSegments(engineTabs(), index)
     }
@@ -676,7 +856,7 @@ class MainActivity : AppCompatActivity() {
             binding.drawerLayout.openDrawer(GravityCompat.START)
         }
         binding.btnTopProjects.setOnClickListener { showProjects() }
-        binding.btnNewChat.setOnClickListener { if (!busy()) startNewChat() }
+        binding.btnNewChat.setOnClickListener { startNewChat() }
         binding.tvChatProject.setOnClickListener { projectScreens.find(currentSession.projectId)?.let(::showProjects) }
         binding.btnMode.setOnClickListener { showModeSheet() }
     }
@@ -706,7 +886,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Chats belong to one mode, so changing the mode also leaves the open chat. */
     private fun setMode(mode: Int) {
-        if (mode == settings.mode || busy()) return
+        if (mode == settings.mode) return
         settings.mode = mode
         if (mode != MODE_TEAM) settings.lastSingle = mode
         startNewChat()
@@ -786,9 +966,13 @@ class MainActivity : AppCompatActivity() {
         listOf(v.con0, v.con1, v.con2, v.con3).forEachIndexed { i, row ->
             row.setOnClickListener {
                 sheet.dismiss()
-                if (busy()) return@setOnClickListener
-                detour[i] = true
-                webViews[i]?.loadUrl(CONNECTOR_PAGES[i])
+                val page = frontPage(i)
+                if (page.run != null) {
+                    toast("${engines[i].name} is working in this chat. Open a new chat first.")
+                    return@setOnClickListener
+                }
+                page.detour = true
+                page.web?.loadUrl(CONNECTOR_PAGES[i])
                 showEngineLayer(i)
             }
         }
@@ -948,7 +1132,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun writtenByChatGpt(file: File): JSONObject? {
-        val wv = webViews[EngineConfigStore.IDX_CHATGPT] ?: return null
+        val wv = web(EngineConfigStore.IDX_CHATGPT) ?: return null
         val b64 = withContext(Dispatchers.IO) { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }
         val id = UUID.randomUUID().toString()
         wv.evaluateJavascript(JsOrchestratorEngine.buildInitFileTransferJs(id, file.name, SpeechFile.typeOf(file)), null)
@@ -1043,7 +1227,8 @@ class MainActivity : AppCompatActivity() {
     private fun runTask(prompt: String, files: List<StagedAttachment>) {
         launchTask {
             val target = chatTarget()
-            if (target == null) runAi(prompt, files) else runWithGitHub(prompt, files, target, asked = false)
+            if (target != null) runWithGitHub(prompt, files, target, asked = false)
+            else if (runAi(prompt, files) != null) tell("Your answer is ready", "")
         }
     }
 
@@ -1052,50 +1237,89 @@ class MainActivity : AppCompatActivity() {
 
     /** Returns the answers with all their files, or null when there is none. */
     private suspend fun runAi(prompt: String, files: List<StagedAttachment>, github: GitHubContext? = null): List<String>? =
-        if (currentSession.mode == MODE_TEAM) runTeam(prompt, files, github) else runSingle(prompt, files, github)
+        if (thisChat.mode == MODE_TEAM) runTeam(prompt, files, github) else runSingle(prompt, files, github)
 
-    /** Runs one job at a time and always puts the screen back when it ends, fails or is stopped. */
-    private fun launchTask(block: suspend () -> Unit) {
-        taskJob?.cancel()
-        forceNextStep = false
-        lateinit var job: Job
-        job = mainScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+    /** Starts the work of the open chat. It ends with an answer, a failure or the stop button, wherever the user is then. */
+    private fun launchTask(quiet: Boolean = false, block: suspend () -> Unit) {
+        runOf(currentSession)?.let(::stop)
+        val run = Run(currentSession, quiet)
+        runs += run
+        run.job = mainScope.launch(runHere.asContextElement(run), kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 block()
             } finally {
-                if (taskJob === job && !isDestroyed) {
-                    taskJob = null
-                    TaskService.stop(this@MainActivity)
-                    steps = emptyList()
-                    live = null
-                    chatAdapter.setProgress(null)
-                    binding.btnSend.setImageResource(R.drawable.ic_send)
-                    binding.btnSend.contentDescription = "Send"
-                    if (restylePending) restyle()
-                }
+                if (!isDestroyed) ended(run)
             }
         }
-        taskJob = job
-        binding.btnSend.setImageResource(R.drawable.ic_stop)
-        binding.btnSend.contentDescription = "Stop"
-        job.start()
+        if (!quiet) TaskService.start(this, runs.count { !it.quiet })
+        showWork()
+        renderHistory()
+        run.job?.start()
     }
 
-    /** Stops the AI's page as well, and keeps what has arrived so far. */
+    /** Puts the screen and the pages back. */
+    private fun ended(run: Run) {
+        if (!runs.remove(run)) return
+        release(run)
+        File(cacheDir, "work/${run.session.id}").deleteRecursively()
+        val others = runs.count { !it.quiet }
+        if (others == 0) TaskService.stop(this) else TaskService.start(this, others)
+        if (run.session === currentSession) showWork() else if (!run.quiet && run.session.messages.lastOrNull()?.isUser == false) unseen += run.session.id
+        renderHistory()
+        if (runs.isEmpty() && restylePending) restyle()
+    }
+
+    /** Ends the work of a chat and presses stop on the AI's page. */
+    private fun stop(run: Run) {
+        run.job?.cancel()
+        run.live?.let { run.pages[it.engine]?.web?.evaluateJavascript(JsOrchestratorEngine.buildStopJs(), null) }
+        ended(run)
+    }
+
+    /** The stop button. What has arrived so far stays. */
     private fun stopTask() {
-        val part = live
-        taskJob?.cancel()
-        if (part != null) webViews[part.engine]?.evaluateJavascript(JsOrchestratorEngine.buildStopJs(), null)
+        val run = runOf(currentSession) ?: return
+        val part = run.live
         val text = part?.let { liveText(it).replace(Regex("!\\[[^\\]\\n]*]\\((?:pic|vid):[^)]*\\)"), "").trim() }.orEmpty()
         if (part == null || text.isEmpty()) addStatus("Stopped")
-        else addMessage(ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = "${engines[part.engine].name}, stopped", engine = part.engine))
-        live = null
+        else addMessage(ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = "${engines[part.engine].name}, stopped", engine = part.engine, steps = part.steps))
+        run.live = part
+        stop(run)
+    }
+
+    /** Shows how far the open chat is with its work, or that there is none. */
+    private fun showWork() {
+        val run = runOf(currentSession)
+        binding.btnSend.setImageResource(if (run == null) R.drawable.ic_send else R.drawable.ic_stop)
+        binding.btnSend.contentDescription = if (run == null) "Send" else "Stop"
+        when {
+            run?.live != null -> showLive()
+            run == null || run.steps.isEmpty() -> chatAdapter.setProgress(null)
+            else -> chatAdapter.setProgress(Progress(run.steps, run.canSkip))
+        }
+        showQuestion()
+    }
+
+    /** Tells about the work of a chat that is not in view: in the app, or as a notification when the user is elsewhere. */
+    private fun tell(title: String, text: String) {
+        val chat = thisChat
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            TaskService.tell(this, title, text.ifEmpty { chat.title }, chat.id)
+        } else if (chat !== currentSession) {
+            Snackbar.make(binding.rootContainer, "$title: ${chat.title}", Snackbar.LENGTH_LONG)
+                .apply { if (binding.inputBox.isShown) setAnchorView(binding.inputBox) }
+                .setAction("Open") { if (chat in sessions) openChat(chat) }
+                .show()
+        }
     }
 
     private fun setSteps(list: List<ProgressStep>, canSkip: Boolean = true) {
-        val first = steps.isEmpty()
-        steps = list
-        live = null
+        val run = work ?: return
+        val first = run.steps.isEmpty()
+        run.steps = list
+        run.canSkip = canSkip
+        run.live = null
+        if (!onScreen) return
         chatAdapter.setProgress(Progress(list, canSkip))
         binding.emptyState.isVisible = false
         if (first) binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1)
@@ -1103,19 +1327,22 @@ class MainActivity : AppCompatActivity() {
 
     /** Changes the small line under the work that is going on now. */
     private fun setStepNote(note: String) {
-        live?.let {
+        val run = work ?: return
+        run.live?.let {
             it.note = note
             showLive()
             return
         }
-        if (steps.isEmpty()) return
-        setSteps(steps.map { if (it.state == StepState.BUSY) it.copy(sub = note) else it })
+        if (run.steps.isEmpty()) return
+        setSteps(run.steps.map { if (it.state == StepState.BUSY) it.copy(sub = note) else it }, run.canSkip)
     }
 
     /** From now on the chat shows what the page of [engine] shows. */
     private fun beginLive(engine: Int, next: String = "", canSkip: Boolean = false) {
-        steps = emptyList()
-        live = LiveAnswer(engine, next, canSkip)
+        val run = work ?: return
+        run.steps = emptyList()
+        run.live = LiveAnswer(engine, next, canSkip)
+        if (!onScreen) return
         binding.emptyState.isVisible = false
         showLive()
         if (follow) scrollToEnd()
@@ -1128,7 +1355,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLive() {
         val l = live ?: return
-        chatAdapter.setLive(Live(l.engine, engines[l.engine].name, liveText(l), (l.activity + l.note).filter { it.isNotBlank() }, l.next, l.canSkip))
+        if (onScreen) chatAdapter.setLive(Live(l.engine, engines[l.engine].name, liveText(l), l.steps, l.note.ifEmpty { l.now }, l.next, l.canSkip))
     }
 
     private fun scrollToEnd() = binding.rvChat.post { if (follow) binding.rvChat.scrollBy(0, 1_000_000) }
@@ -1140,7 +1367,7 @@ class MainActivity : AppCompatActivity() {
 
     /** What was said in this chat since [engine] spoke last. Each AI only sees its own page. */
     private fun unseenBy(engine: Int): String {
-        val messages = currentSession.messages
+        val messages = thisChat.messages
         val since = messages.indexOfLast { it.engine == engine }
         val current = messages.indexOfLast { it.isUser }
         return messages.withIndex().filter { (i, m) ->
@@ -1158,7 +1385,7 @@ class MainActivity : AppCompatActivity() {
         val note = github?.note.orEmpty()
         if (plan.size == 1 && before.isEmpty()) return prompt + note
         if (before.length > MAX_INLINE) {
-            val file = withContext(Dispatchers.IO) { File(cacheDir, "chat-so-far.md").apply { writeText(before) } }
+            val file = withContext(Dispatchers.IO) { workFile("chat-so-far.md").apply { writeText(before) } }
             injectLocalFileIntoWebView(step.engine, file, "text/markdown")
             delay(1500)
             before = "It is long, so it is attached as ${file.name}. Read that file first."
@@ -1188,9 +1415,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun addPart(engine: Int, reply: String, details: String) {
-        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
+        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, thisChat.title) }
         addAnswer(reply, zip, engines[engine].name, details, engine)
     }
+
+    /** Every chat has its own place for files that are only passed on. */
+    private fun workFile(name: String) = File(File(cacheDir, "work/${thisChat.id}").apply { mkdirs() }, name)
 
     private fun needsFix(reply: String) = NEEDS_FIX.trimEnd(':') in reply.take(60).uppercase()
 
@@ -1200,17 +1430,17 @@ class MainActivity : AppCompatActivity() {
      */
     private suspend fun runTeam(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): List<String>? {
         val said = TeamOrder.read(userPrompt)
-        if ((said.steps.size > 1 || said.only || said.justRule) && TeamOrder.decode(currentSession.team) != said.steps) {
-            currentSession.team = TeamOrder.encode(said.steps)
+        if ((said.steps.size > 1 || said.only || said.justRule) && TeamOrder.decode(thisChat.team) != said.steps) {
+            thisChat.team = TeamOrder.encode(said.steps)
             val order = said.steps.joinToString(", then ") { engines[it.engine].name }
             addStatus("This chat now works in this order: $order. Say it differently at any time to change it.")
         }
         if (said.justRule) return emptyList()
-        val plan = said.steps.ifEmpty { TeamOrder.decode(currentSession.team) }.ifEmpty { listOf(TeamOrder.Step(EngineConfigStore.IDX_GEMINI)) }
+        val plan = said.steps.ifEmpty { TeamOrder.decode(thisChat.team) }.ifEmpty { listOf(TeamOrder.Step(EngineConfigStore.IDX_GEMINI)) }
 
         val answers = mutableListOf<String>()
         // An AI that asked something back gets this message, and the order goes on from there.
-        val asker = currentSession.messages.lastOrNull { it.engine >= 0 }?.takeIf { ASK in it.text }?.engine
+        val asker = thisChat.messages.lastOrNull { it.engine >= 0 }?.takeIf { ASK in it.text }?.engine
         val first = if (said.steps.isEmpty()) maxOf(0, plan.indexOfFirst { it.engine == asker }) else 0
         var maker = plan.take(first).lastOrNull { !it.checks }?.engine ?: -1
         for ((at, step) in plan.withIndex()) {
@@ -1264,7 +1494,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun runSingle(userPrompt: String, files: List<StagedAttachment>, github: GitHubContext?): List<String>? {
-        val engine = currentSession.mode
+        val engine = thisChat.mode
         beginLive(engine)
         val answering = pageAsks(engine)
         val news = if (answering) ProjectNews() else projectNews(engine)
@@ -1280,6 +1510,7 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun addAnswer(text: String, zip: ZipPackager.PackagedZip?, summary: String, details: String, engine: Int = -1) {
         mainScope.launch { tidyStorage() }
+        val thought = live?.takeIf { it.engine == engine }
         val saved = zip != null && settings.autoSaveZip &&
             withContext(Dispatchers.IO) { ZipPackager.saveToDownloads(this@MainActivity, zip.file) }
         addMessage(
@@ -1292,7 +1523,9 @@ class MainActivity : AppCompatActivity() {
                 zipSaved = saved,
                 summary = summary,
                 details = details,
-                engine = engine
+                engine = engine,
+                steps = thought?.steps.orEmpty(),
+                heading = thought?.heading.orEmpty()
             )
         )
         accountListOld = true
@@ -1300,9 +1533,9 @@ class MainActivity : AppCompatActivity() {
 
     /** The page waits for an answer to a question that it showed after its last answer. */
     private suspend fun pageAsks(engine: Int): Boolean {
-        val last = currentSession.messages.lastOrNull { !it.isUser && !it.isStatus } ?: return false
+        val last = thisChat.messages.lastOrNull { !it.isUser && !it.isStatus } ?: return false
         if (ASK !in last.text || last.engine != engine) return false
-        return webViews[engine]?.let { readSnapshot(it, engine, "") }?.ask.orEmpty().isNotEmpty()
+        return claim(engine).web?.let { readSnapshot(it, engine, "") }?.ask.orEmpty().isNotEmpty()
     }
 
     /** Gets the page ready for the message. Returns false, and says why in the chat, when that is not possible. */
@@ -1312,7 +1545,7 @@ class MainActivity : AppCompatActivity() {
         if (engine == EngineConfigStore.IDX_GEMINI && prepare) prepareGemini()
         if (files.isEmpty() && project == null) return true
         setStepNote(if (files.size + (if (project == null) 0 else 1) == 1) "Attaching a file" else "Attaching files")
-        hasFiles[engine] = true
+        page(engine)?.hasFiles = true
         project?.let { injectLocalFileIntoWebView(engine, it, "text/plain") }
         if (files.isNotEmpty() && project != null) delay(1500)
         if (files.isNotEmpty()) injectFilesIntoWebView(engine, files)
@@ -1323,7 +1556,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Chooses the preferred model and "Task" on the Gemini page. The message is sent only after this. */
     private suspend fun prepareGemini() {
-        val wv = webViews[EngineConfigStore.IDX_GEMINI] ?: return
+        val wv = web(EngineConfigStore.IDX_GEMINI) ?: return
         val wanted = settings.geminiModel
         val run = UUID.randomUUID().toString()
         var last: JSONObject? = null
@@ -1352,7 +1585,7 @@ class MainActivity : AppCompatActivity() {
      * The saved answer has them, so it is used when it holds any.
      */
     private suspend fun withGeminiButtons(prompt: String, answer: String): String {
-        val wv = webViews[EngineConfigStore.IDX_GEMINI] ?: return answer
+        val wv = web(EngineConfigStore.IDX_GEMINI) ?: return answer
         if (ASK in answer) return answer
         val id = chatIdIn(EngineConfigStore.IDX_GEMINI, wv.url.orEmpty()) ?: return answer
         repeat(12) {
@@ -1364,7 +1597,8 @@ class MainActivity : AppCompatActivity() {
                     val asked = messages.lastOrNull { it.isUser }?.text.orEmpty().filterNot { it.isWhitespace() }
                     val same = asked.take(60) == prompt.filterNot { it.isWhitespace() }.take(60)
                     val saved = messages.lastOrNull()?.takeIf { same && !it.isUser }?.text ?: return answer
-                    return if (MarkdownText.hasTags(saved)) MarkdownText.withPictures(saved, answer) else answer
+                    // Only the page knows the names of the apps that were made.
+                    return if (MarkdownText.hasTags(MarkdownText.withoutApps(saved))) MarkdownText.withApps(MarkdownText.withPictures(saved, answer), answer) else answer
                 }
                 "RUNNING" -> delay(400)
                 else -> return answer
@@ -1413,7 +1647,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun diagnoseEngine(engine: Int): PageDiagnosis {
-        val o = webViews[engine]?.let { evalJson(it, JsOrchestratorEngine.buildDiagnosePageJs()) }
+        val o = web(engine)?.let { evalJson(it, JsOrchestratorEngine.buildDiagnosePageJs()) }
             ?: return PageDiagnosis()
         return PageDiagnosis(
             hasInput = o.optBoolean("hasInput"),
@@ -1437,6 +1671,7 @@ class MainActivity : AppCompatActivity() {
     private fun reportProblem(engine: Int, reason: String) {
         val name = engines[engine].name
         addStatus("$name $reason")
+        if (!onScreen) return tell("$name needs your attention", "")
         Snackbar.make(binding.rootContainer, "$name needs your attention", Snackbar.LENGTH_LONG)
             .setAnchorView(binding.inputBox)
             .setAction("Open") { showEngineLayer(engine) }
@@ -1450,28 +1685,34 @@ class MainActivity : AppCompatActivity() {
         else -> null
     }
 
-    private suspend fun readyPage(engine: Int): WebView? = if (engine == EngineConfigStore.IDX_EXTRA) readyMuse() else openPage(engine)
+    private suspend fun readyPage(engine: Int): WebView? {
+        claim(engine)
+        val wv = (if (engine == EngineConfigStore.IDX_EXTRA) readyMuse() else openPage(engine)) ?: return null
+        if (work != null) wv.evaluateJavascript(JsOrchestratorEngine.KEEP_GOING_JS, null)
+        return wv
+    }
 
     /** Muse opens with its main chat. Every chat of LimeAI gets a side chat of its own there. */
     private suspend fun readyMuse(): WebView? {
         val muse = EngineConfigStore.IDX_EXTRA
-        val session = currentSession
-        if (detour[muse]) load(muse, pageOf(muse))
+        val session = thisChat
+        val own = page(muse) ?: return null
+        if (own.detour) load(muse, pageOf(muse))
         if (museHas(session)) {
-            if (museShows != session.id || placeOf(webViews[muse]?.url.orEmpty()) != placeOf(pageOf(muse))) load(muse, pageOf(muse))
-            return openPage(muse)?.also { museShows = session.id }
+            if (own.museShows != session.id || placeOf(own.web?.url.orEmpty()) != placeOf(pageOf(muse))) load(muse, pageOf(muse))
+            return openPage(muse)?.also { own.museShows = session.id }
         }
-        if (museShows == session.id) return openPage(muse)
+        if (own.museShows == session.id) return openPage(muse)
         val spoke = session.messages.any { it.engine == muse }
         val aside = pageOf(muse).endsWith(MUSE_ASIDE)
         if (spoke && !aside) {
             // From the time when everything went to the main chat. It goes on there.
-            if (museShows.isNotEmpty()) load(muse, engines[muse].url)
-            return openPage(muse)?.also { museShows = session.id }
+            if (own.museShows.isNotEmpty()) load(muse, engines[muse].url)
+            return openPage(muse)?.also { own.museShows = session.id }
         }
         var page = openPage(muse) ?: return null
         setStepNote("Opening a new chat")
-        museBefore = page.url.orEmpty()
+        own.museBefore = page.url.orEmpty()
         val run = UUID.randomUUID().toString()
         var o = JSONObject()
         for (tick in 0 until 100) {
@@ -1485,25 +1726,26 @@ class MainActivity : AppCompatActivity() {
             session.engineUrls[muse] = engines[muse].url + MUSE_ASIDE
             if (aside && spoke) addStatus("Muse has no address for this chat, so it goes on in a new one there.")
         } else {
-            if (museShows.isNotEmpty()) {
+            if (own.museShows.isNotEmpty()) {
                 load(muse, engines[muse].url)
                 page = openPage(muse) ?: return null
             }
             addStatus("Muse did not open a new chat, so this goes to its main chat. (${o.optString("why").ifEmpty { "no answer" }})")
         }
-        museShows = session.id
+        own.museShows = session.id
         return page
     }
 
-    /** Waits until the page of the open chat can take a message. Says in the chat what is wrong if it cannot. */
+    /** Waits until the page of the chat can take a message. Says in the chat what is wrong if it cannot. */
     private suspend fun openPage(engine: Int): WebView? {
-        if (!loading[engine] && !(chatIdIn(engine, webViews[engine]?.url.orEmpty()) == chatIdIn(engine, pageOf(engine)) && !detour[engine])) load(engine, pageOf(engine))
+        val own = page(engine) ?: return null
+        if (!own.loading && !(chatIdIn(engine, own.web?.url.orEmpty()) == chatIdIn(engine, pageOf(engine)) && !own.detour)) load(own, pageOf(engine))
         var problems = 0
         for (tick in 0 until 80) {
             val d = diagnoseEngine(engine)
             if (d.hasInput) {
                 if (tick > 2) setStepNote("")
-                return webViews[engine]
+                return own.web
             }
             // A page that is still opening can look like a sign-in page for a moment.
             val problem = problemIn(d.copy(rateLimited = false))
@@ -1524,16 +1766,15 @@ class MainActivity : AppCompatActivity() {
         val page = readyPage(engine) ?: return null
         val anchor = anchorOf(prompt)
         val before = readSnapshot(page, engine, anchor)
-        val withFiles = hasFiles[engine]
+        val withFiles = page(engine)?.hasFiles == true
         try {
             if (!deliver(engine, prompt, anchor, before)) return null
             rememberPage(engine)
-            val wv = webViews[engine] ?: return null
-            var got = waitForReply(engine, wv, anchor, before) ?: return null
+            var got = waitForReply(engine, anchor, before) ?: return null
             if (got.stuck) {
                 // The message hangs. After loading the page again, it is either there or gone.
-                load(engine, wv.url.orEmpty())
-                if (engine == EngineConfigStore.IDX_EXTRA && museHas(currentSession)) museShows = currentSession.id
+                load(engine, web(engine)?.url.orEmpty())
+                if (engine == EngineConfigStore.IDX_EXTRA && museHas(thisChat)) page(engine)?.museShows = thisChat.id
                 val fresh = readyPage(engine) ?: return null
                 var now = ResponseSnapshot()
                 var gone = 0
@@ -1547,7 +1788,7 @@ class MainActivity : AppCompatActivity() {
                 // Only a message that is gone is sent again, and never without the files that came with it.
                 if (lost && !withFiles && !deliver(engine, prompt, anchor, now)) return null
                 val goesOn = if (lost) !withFiles else now.unsent.isEmpty()
-                if (goesOn) got = waitForReply(engine, fresh, anchor, if (lost) now else before) ?: return null
+                if (goesOn) got = waitForReply(engine, anchor, if (lost) now else before) ?: return null
                 if (got.stuck) {
                     reportProblem(engine, "could not send the message. Its own page says that it is still sending. Check your internet connection and try again.")
                     return null
@@ -1555,8 +1796,11 @@ class MainActivity : AppCompatActivity() {
             }
             // Pictures and suggested messages come in a moment after the last word.
             delay(900)
+            val wv = web(engine) ?: return got.text.ifBlank { null }
             val end = readSnapshot(wv, engine, anchor, before.asked)
             val whole = if (end.text.length >= got.text.length) end.text else got.text
+            // When it is done, the page often says in one line what was done.
+            live?.let { l -> l.heading = end.activity.lastOrNull { it.length >= 12 && ' ' in it && it !in l.steps && !Thoughts.isGeneral(it) }.orEmpty() }
             if (got.ask.isNotEmpty()) return "${keepPictures(wv, whole, prompt)}\n\n${got.ask}".trim()
             val next = end.next.filter { it !in whole }
             val buttons = if (next.isEmpty()) "" else next.joinToString("", "\n\n<Elicitations>", "</Elicitations>") {
@@ -1570,19 +1814,21 @@ class MainActivity : AppCompatActivity() {
 
     /** Notes which chat in the account this one is, after a message went there. */
     private fun rememberPage(engine: Int) {
-        val url = webViews[engine]?.url.orEmpty()
-        if (isDestroyed || !used[engine] || hostOf(url) != hostOf(engines[engine].url)) return
+        val own = page(engine) ?: return
+        val chat = thisChat
+        val url = own.web?.url.orEmpty()
+        if (isDestroyed || !own.used || hostOf(url) != hostOf(engines[engine].url)) return
         val id = chatIdIn(engine, url)
         if (id == null && engine in ACCOUNT_ENGINES) return
         // Without a side chat, or without an address for it, there is nothing to come back to.
         if (engine == EngineConfigStore.IDX_EXTRA && (
-                museShows != currentSession.id || pageOf(engine) == engines[engine].url ||
-                    placeOf(url) in setOf(placeOf(museBefore), placeOf(engines[engine].url)) || UNSAVED_CHAT.containsMatchIn(placeOf(url))
+                own.museShows != chat.id || pageOf(engine) == engines[engine].url ||
+                    placeOf(url) in setOf(placeOf(own.museBefore), placeOf(engines[engine].url)) || UNSAVED_CHAT.containsMatchIn(placeOf(url))
                 )
         ) return
-        if (currentSession.engineUrls.getOrNull(engine) == url && currentSession.accountChats[engine] == id) return
-        currentSession.engineUrls[engine] = url
-        if (id != null) currentSession.accountChats[engine] = id
+        if (chat.engineUrls.getOrNull(engine) == url && chat.accountChats[engine] == id) return
+        chat.engineUrls[engine] = url
+        if (id != null) chat.accountChats[engine] = id
         saveSessions()
     }
 
@@ -1590,10 +1836,11 @@ class MainActivity : AppCompatActivity() {
     private suspend fun deliver(engine: Int, prompt: String, anchor: String, before: ResponseSnapshot): Boolean {
         var why = ""
         for (round in 0..1) {
-            val wv = webViews[engine] ?: break
+            val own = page(engine) ?: break
+            val wv = own.web ?: break
             val run = UUID.randomUUID().toString()
             evalJs(wv, JsOrchestratorEngine.buildSendPromptJs(prompt, run))
-            used[engine] = true
+            own.used = true
             var state = "RUNNING"
             var nothing = 0
             for (tick in 0 until 600) {
@@ -1605,7 +1852,7 @@ class MainActivity : AppCompatActivity() {
                 if (state != "RUNNING") break
             }
             if (state == "SENT" || state == "UNSURE") {
-                hasFiles[engine] = false
+                own.hasFiles = false
                 return true
             }
             if (state == "LOST") {
@@ -1615,8 +1862,8 @@ class MainActivity : AppCompatActivity() {
                 if (readSnapshot(page, engine, anchor).asked > before.asked) return true
             }
             // Attached files would be gone after a reload, so the user has to look.
-            if (round == 1 || hasFiles[engine]) break
-            load(engine, webViews[engine]?.url?.takeIf { chatIdIn(engine, it) != null } ?: pageOf(engine))
+            if (round == 1 || own.hasFiles) break
+            load(own, own.web?.url?.takeIf { chatIdIn(engine, it) != null } ?: pageOf(engine))
             readyPage(engine) ?: return false
             if (engine == EngineConfigStore.IDX_GEMINI) prepareGemini()
         }
@@ -1645,7 +1892,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun keepVideos(wv: WebView, text: String, prompt: String): String {
         val sure = PAGE_VIDEO.findAll(text).map { it.groupValues[2] }.distinct().toList()
         // Muse can show a video as a plain still. Then only opening it tells.
-        val muse = wv === webViews[EngineConfigStore.IDX_EXTRA] && sure.isEmpty() && VIDEO_WORDS.containsMatchIn("$text\n$prompt")
+        val muse = wv === web(EngineConfigStore.IDX_EXTRA) && sure.isEmpty() && VIDEO_WORDS.containsMatchIn("$text\n$prompt")
         val maybe = if (muse) PAGE_PICTURE.findAll(text).map { it.groupValues[2] }.distinct().toList().takeLast(3) else emptyList()
         if (sure.isEmpty() && maybe.isEmpty()) return text
         setStepNote("Loading the video")
@@ -1750,17 +1997,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Shows the answer in the chat while it is written, and returns it when the page is done. */
-    private suspend fun waitForReply(engine: Int, wv: WebView, anchor: String, before: ResponseSnapshot): Reply? {
+    private suspend fun waitForReply(engine: Int, anchor: String, before: ResponseSnapshot): Reply? {
         var last = Reply()
         var activity = emptyList<String>()
         var same = 0
         var silent = 0
         var unsent = 0
-        forceNextStep = false
+        var wv = web(engine)
+        work?.skip = false
         repeat(MAX_TICKS) { tick ->
             delay(TICK_MS)
-            val snap = readSnapshot(wv, engine, anchor, before.asked)
-            if (tick == 10) rememberPage(engine)
+            val page = web(engine)
+            if (page == null || page !== wv) {
+                // Android closed the page to get memory. The answer goes on at the site, so the page opens again.
+                if (page != null) wv = readyPage(engine) ?: return null
+                return@repeat
+            }
+            val snap = readSnapshot(page, engine, anchor, before.asked)
+            if (tick % 20 == 10) rememberPage(engine)
             val isNew = snap.text.isNotBlank() &&
                 (snap.count > before.count || snap.text != before.text || (snap.asked > before.asked && snap.after))
             val now = Reply(if (isNew) snap.text else last.text, if (snap.ask == before.ask) "" else snap.ask)
@@ -1769,11 +2023,12 @@ class MainActivity : AppCompatActivity() {
             activity = snap.activity
             live?.takeIf { it.engine == engine }?.let {
                 it.text = now.text
-                it.activity = activity
+                it.steps = Thoughts.add(it.steps, activity)
+                it.now = activity.lastOrNull().orEmpty()
                 showLive()
             }
-            if (forceNextStep) {
-                forceNextStep = false
+            if (work?.skip == true) {
+                work?.skip = false
                 return now.takeIf { !it.isEmpty }
             }
             if (snap.unsent.isNotEmpty() && now.isEmpty) {
@@ -1813,7 +2068,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun injectLocalFileIntoWebView(engineIdx: Int, file: File, mimeType: String) {
-        val wv = webViews[engineIdx] ?: return
+        val wv = web(engineIdx) ?: return
         val b64 = withContext(Dispatchers.IO) {
             try {
                 Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
@@ -1835,7 +2090,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun injectFilesIntoWebView(engineIdx: Int, files: List<StagedAttachment>) {
-        val wv = webViews[engineIdx] ?: return
+        val wv = web(engineIdx) ?: return
         val encoded = withContext(Dispatchers.IO) {
             files.mapNotNull { file ->
                 try {
@@ -1874,9 +2129,10 @@ class MainActivity : AppCompatActivity() {
             onShare = ::shareText,
             onRedo = ::redoLast,
             onChoice = { if (!busy()) sendToAi(it, emptyList()) },
-            onSkip = { forceNextStep = true },
+            onSkip = { runOf(currentSession)?.skip = true },
             onPicture = ::showPicture,
-            onOpenSite = ::showEngineLayer,
+            onOpenSite = { showEngineLayer(it) },
+            onOpenApp = ::openApp,
             onLiveDrawn = { if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() } },
             onSavePicture = ::savePicture,
             onVideo = ::showVideo,
@@ -1902,6 +2158,7 @@ class MainActivity : AppCompatActivity() {
         mainScope.launch(Dispatchers.IO) {
             Pictures.prune(applicationContext, texts.asSequence())
             Videos.prune(applicationContext, texts.asSequence())
+            if (runs.isEmpty()) File(cacheDir, "work").deleteRecursively()
             listOf("camera", "updates").flatMap { File(cacheDir, it).listFiles().orEmpty().toList() }.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
             withContext(Dispatchers.Main) { tidyStorage() }
         }
@@ -1915,24 +2172,28 @@ class MainActivity : AppCompatActivity() {
     private fun saveSessions() = ChatSessionStore.saveAll(this, sessions.filter { it.messages.isNotEmpty() })
 
     private fun addMessage(msg: ChatMessage) {
-        binding.emptyState.isVisible = false
-        if (msg.isUser && currentSession.messages.isEmpty()) {
-            currentSession.title = msg.text.lineSequence().first().take(60)
+        val chat = thisChat
+        if (msg.isUser && chat.messages.isEmpty()) {
+            chat.title = msg.text.lineSequence().first().take(60)
         }
-        currentSession.messages.add(msg)
-        currentSession.updatedAt = System.currentTimeMillis()
+        chat.messages.add(msg)
+        chat.updatedAt = System.currentTimeMillis()
         saveSessions()
-        chatMessages.add(msg)
-        if (!msg.isUser && !msg.isStatus && chatAdapter.endLive()) {
-            // The answer takes the place where it was written, so the reader keeps the place too.
-            live = null
-            scrollToEnd()
-        } else {
-            chatAdapter.notifyItemInserted(chatMessages.size - 1)
-            if (chatMessages.size > 1) chatAdapter.notifyItemChanged(chatMessages.size - 2)
-            if (live == null) (binding.rvChat.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(chatMessages.size - 1, dp(8))
-            else scrollToEnd()
-        }
+        val answer = !msg.isUser && !msg.isStatus
+        if (chat === currentSession) {
+            binding.emptyState.isVisible = false
+            chatMessages.add(msg)
+            if (answer && chatAdapter.endLive()) {
+                // The answer takes the place where it was written, so the reader keeps the place too.
+                live = null
+                scrollToEnd()
+            } else {
+                chatAdapter.notifyItemInserted(chatMessages.size - 1)
+                if (chatMessages.size > 1) chatAdapter.notifyItemChanged(chatMessages.size - 2)
+                if (live == null) (binding.rvChat.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(chatMessages.size - 1, dp(8))
+                else scrollToEnd()
+            }
+        } else if (answer) live = null
         renderHistory()
     }
 
@@ -1943,9 +2204,11 @@ class MainActivity : AppCompatActivity() {
     private fun renderSession() {
         chatMessages.clear()
         chatMessages.addAll(currentSession.messages)
+        chatAdapter.clearWork()
         chatAdapter.notifyDataSetChanged()
         binding.emptyState.isVisible = chatMessages.isEmpty()
-        binding.rvChat.scrollToPosition(maxOf(0, chatMessages.size - 1))
+        showWork()
+        binding.rvChat.scrollToPosition(maxOf(0, chatAdapter.itemCount - 1))
         renderGreeting()
         renderChatProject()
         renderHistory()
@@ -1953,15 +2216,70 @@ class MainActivity : AppCompatActivity() {
 
     private fun openSession(session: ChatSession) {
         if (session !== currentSession) {
+            // Loading an old chat is of no use when nobody looks at it.
+            runOf(currentSession)?.takeIf { it.quiet }?.let(::stop)
             if (currentSession.messages.isEmpty()) sessions.remove(currentSession)
             saveSessions()
         }
         currentSession = session
+        unseen -= session.id
         follow = true
+        val run = runOf(session)
+        for (i in 0 until ENGINE_COUNT) {
+            val working = run?.pages?.get(i)
+            val shown = front[i]
+            if (working != null && working !== shown) {
+                if (shown != null && shown.run == null) closePage(shown)
+                front[i] = working
+            } else if (shown?.run != null && shown.run !== run) front[i] = null
+            front[i]?.let(::showChatOn)
+        }
+        if (session.mode != MODE_TEAM) frontPage(session.mode)
+        front[activeEngine]?.web?.bringToFront()
         renderSession()
-        for (i in 0 until ENGINE_COUNT) if (!shows(i, pageOf(i))) {
-            load(i, pageOf(i))
-            if (i == EngineConfigStore.IDX_EXTRA && museHas(session)) museShows = session.id
+    }
+
+    /** The app was closed while an AI was working. The AI went on, so its answer can be in the account by now. */
+    private fun catchUp() {
+        val session = currentSession
+        val engine = session.mode
+        if (engine !in ACCOUNT_ENGINES || isRunning || session.messages.lastOrNull()?.isUser != true) return
+        val id = accountIdOf(session, engine) ?: return
+        readNews(engine, id, session)
+    }
+
+    private fun readNews(engine: Int, id: String, session: ChatSession) {
+        mainScope.launch {
+            val mine = session.messages.filter { !it.isStatus }
+            val loaded = readHistory(engine, id)
+            if (currentSession !== session || isRunning) return@launch
+            if (loaded.size > mine.size) takeOver(session, mine, loaded)
+            showOpenQuestion(engine, session)
+        }
+    }
+
+    /** Opens the app or document [title] that [engine] made in the open chat. It runs on the AI's own page. */
+    private fun openApp(engine: Int, title: String) {
+        val page = frontPage(engine)
+        if (page.run != null) {
+            toast("Open it when this answer is done")
+            return
+        }
+        showChatOn(page)
+        showEngineLayer(engine, title)
+        val session = currentSession
+        mainScope.launch {
+            for (tick in 0 until 45) {
+                val wv = page.web
+                if (currentSession !== session || !appOpen || page.run != null) return@launch
+                if (wv != null && evalJson(wv, JsOrchestratorEngine.buildOpenAppJs(title))?.optString("state") == "OK") {
+                    // The page has to go back to the chat afterwards.
+                    page.detour = true
+                    return@launch
+                }
+                delay(700)
+            }
+            if (appOpen) toast("Look for it on this page and tap Open")
         }
     }
 
@@ -1981,11 +2299,11 @@ class MainActivity : AppCompatActivity() {
     /** Opens a chat of any mode, and the mode with it. */
     private fun openChat(session: ChatSession) {
         if (session !== currentSession) {
-            if (busy()) return
             settings.mode = session.mode
             if (session.mode != MODE_TEAM) settings.lastSingle = session.mode
             openSession(session)
             renderMode()
+            catchUp()
         }
         showChatLayer()
         binding.drawerLayout.closeDrawers()
@@ -2044,7 +2362,6 @@ class MainActivity : AppCompatActivity() {
             sessions.filter { it.projectId == project.id && it.messages.isNotEmpty() }.sortedByDescending { it.updatedAt }
 
         override fun newChat(project: Project) {
-            if (busy()) return
             startNewChat(project)
             showChatLayer()
         }
@@ -2090,13 +2407,13 @@ class MainActivity : AppCompatActivity() {
     private class ProjectNews(val note: String = "", val files: List<StagedAttachment> = emptyList())
 
     private fun seenProjects() = try {
-        JSONObject(currentSession.projectSeen.ifEmpty { "{}" })
+        JSONObject(thisChat.projectSeen.ifEmpty { "{}" })
     } catch (_: org.json.JSONException) {
         JSONObject()
     }
 
     private suspend fun projectNews(engine: Int): ProjectNews {
-        val project = projectScreens.find(currentSession.projectId) ?: return ProjectNews()
+        val project = projectScreens.find(thisChat.projectId) ?: return ProjectNews()
         if (!project.hasKnowledge || seenProjects().optString("$engine") == project.version()) return ProjectNews()
         val knowledge = withContext(Dispatchers.IO) { ProjectStore.knowledge(this@MainActivity, project) }
         if (knowledge.skipped.isNotEmpty()) addStatus("Too many files for one message. Left out: ${knowledge.skipped.joinToString(", ")}.")
@@ -2104,8 +2421,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun projectSeenBy(engine: Int) {
-        val project = projectScreens.find(currentSession.projectId) ?: return
-        currentSession.projectSeen = seenProjects().put("$engine", project.version()).toString()
+        val project = projectScreens.find(thisChat.projectId) ?: return
+        thisChat.projectSeen = seenProjects().put("$engine", project.version()).toString()
         projectScreens.touch(project)
     }
 
@@ -2135,10 +2452,8 @@ class MainActivity : AppCompatActivity() {
             .setMessage(message)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
-                if (session != null && session === currentSession) {
-                    if (busy()) return@setPositiveButton
-                    startNewChat()
-                }
+                if (session != null) runOf(session)?.let(::stop)
+                if (session != null && session === currentSession) startNewChat()
                 if (remote.isEmpty()) forget(session) else deleteEverywhere(title, session, remote)
             }
             .show()
@@ -2146,6 +2461,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun forget(session: ChatSession?) {
         sessions.remove(session)
+        session?.let { unseen -= it.id }
         chatsChanged()
     }
 
@@ -2186,12 +2502,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteAllChats() {
-        if (busy()) return
         MaterialAlertDialogBuilder(this)
             .setTitle("Delete all chats?")
             .setMessage("This removes every chat saved in LimeAI. Chats in your ChatGPT, Gemini, Claude and Muse accounts stay there.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete all") { _, _ ->
+                runs.toList().forEach(::stop)
                 startNewChat()
                 sessions.removeAll { it !== currentSession }
                 saveSessions()
@@ -2328,16 +2644,19 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- side menu
 
     private fun setupDrawer() {
-        binding.drawerNewChat.setOnClickListener { if (!busy()) startNewChat() }
+        binding.drawerNewChat.setOnClickListener { startNewChat() }
         binding.drawerAccounts.setOnClickListener { showEngineLayer(activeEngine) }
         binding.btnDrawerSettings.setOnClickListener { showSettingsLayer() }
-        binding.btnDrawerNewChat.setOnClickListener { if (!busy()) startNewChat() }
+        binding.btnDrawerNewChat.setOnClickListener { startNewChat() }
         binding.drawerProjects.setOnClickListener { showProjects() }
         binding.pinnedHeader.setOnClickListener {
             pinnedClosed = !pinnedClosed
             renderHistory()
         }
-        binding.btnRefreshChats.setOnClickListener { if (!busy()) refreshAccountChats(force = true) }
+        binding.btnRefreshChats.setOnClickListener {
+            if (front.getOrNull(settings.mode)?.run != null) toast("The list can be refreshed when this answer is done")
+            else refreshAccountChats(force = true)
+        }
         binding.drawerLayout.setScrimColor(color(R.color.scrim))
         binding.etSearch.doAfterTextChanged { renderHistory() }
         binding.drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
@@ -2383,7 +2702,7 @@ class MainActivity : AppCompatActivity() {
             val ids = chats.map { it.id }.toSet()
             val listed = shown.filter { accountIdOf(it, engine) in ids }
             // Written after the list was read, or just before it, when the account did not have them yet.
-            val newer = (shown - listed.toSet()).filter { accountListAt[engine] > 0 && it.updatedAt > accountListAt[engine] - 600_000 }
+            val newer = (shown - listed.toSet()).filter { runOf(it) != null || it.id in unseen || accountListAt[engine] > 0 && it.updatedAt > accountListAt[engine] - 600_000 }
             newer.forEach { binding.accountList.addView(chatRow(it)) }
             val rows = chats.map { it to sessionFor(engine, it.id) }.filter { (chat, known) ->
                 known?.pinned != true && (query.isEmpty() || chat.title.contains(query, true) || known in listed)
@@ -2411,6 +2730,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun chatRow(s: ChatSession) = drawerRow(s.title, s === currentSession, inProject = projectScreens.find(s.projectId) != null) { openChat(s) }.apply {
+        showState(s)
         setOnLongClickListener { chatMenu(s); true }
         if (s.accountChats.values.any { it in deleting }) fadeOut()
     }
@@ -2420,6 +2740,7 @@ class MainActivity : AppCompatActivity() {
         val title = if (known?.named == true) known.title else chat.title
         val inProject = known != null && projectScreens.find(known.projectId) != null
         return drawerRow(title, known != null && known === currentSession, inProject) { openAccountChat(engine, chat) }.apply {
+            known?.let { showState(it) }
             setOnLongClickListener {
                 if (known != null) {
                     // Opened from the list, so this is surely the right chat to delete.
@@ -2435,6 +2756,18 @@ class MainActivity : AppCompatActivity() {
             }
             if (chat.id in deleting) fadeOut()
         }
+    }
+
+    /** Moving dots on a chat that is working, and a still one on a chat with an answer to look at. */
+    private fun TextView.showState(chat: ChatSession) {
+        val working = runOf(chat) != null
+        if (!working && chat.id !in unseen) return
+        val sign = if (working) OrbitDrawable(color(R.color.ink), resources.displayMetrics.density)
+        else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color(R.color.accent)); setSize(dp(8), dp(8)) }
+        compoundDrawableTintList = null
+        setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, sign, null)
+        compoundDrawablePadding = dp(12)
+        contentDescription = "${chat.title}, ${if (working) "working" else "new answer"}"
     }
 
     private fun TextView.fadeOut() {
@@ -2501,7 +2834,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun pageJob(engine: Int, script: String): JSONObject? {
         var o: JSONObject? = null
         for (tick in 0 until 110) {
-            o = webViews[engine]?.let { evalJson(it, script) }
+            o = web(engine)?.let { evalJson(it, script) }
             val state = o?.optString("state").orEmpty()
             if (state.isNotEmpty() && state != "LOADING" && state != "RUNNING") return o
             if (state != "RUNNING" && tick > 12 && engineStates[engine] == EngineState.SIGN_IN) return JSONObject().put("state", "SIGNED_OUT")
@@ -2512,7 +2845,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshAccountChats(force: Boolean) {
         val engine = settings.mode
-        if (engine !in ACCOUNT_ENGINES || isRunning) return
+        if (engine !in ACCOUNT_ENGINES || front[engine]?.run != null) return
         if (accountListJob?.isActive == true) return
         if (!force && !accountListOld && System.currentTimeMillis() - accountListAt[engine] < 60_000) return
         val name = engines[engine].name
@@ -2526,8 +2859,8 @@ class MainActivity : AppCompatActivity() {
             var menuCode = ""
             for (attempt in 0 until 30) {
                 // Never open the page's menu while a message is being typed into it.
-                if (isRunning) break
-                val wv = webViews[engine]
+                if (front[engine]?.run != null) break
+                val wv = web(engine)
                 if (wv == null) {
                     delay(1000)
                     continue
@@ -2565,7 +2898,7 @@ class MainActivity : AppCompatActivity() {
             accountListNote = when {
                 found != null -> if (found.isEmpty()) "No chats in your $name account yet" else ""
                 signIn -> "Sign in to $name under AI accounts to see your chats"
-                isRunning -> ""
+                front[engine]?.run != null -> ""
                 else -> "Could not read your $name chats. Tap Refresh to try again. (${"$requestCode $menuCode".trim()})"
             }
             if (signIn) settings.saveRecentChats(engine, emptyList())
@@ -2583,7 +2916,6 @@ class MainActivity : AppCompatActivity() {
 
     /** Opens the chat on the AI's page, then copies its messages here. */
     private fun openAccountChat(engine: Int, chat: AccountChat) {
-        if (busy()) return
         accountListJob?.cancel()
         accountListNote = ""
         binding.drawerLayout.closeDrawers()
@@ -2597,15 +2929,11 @@ class MainActivity : AppCompatActivity() {
         showChatLayer()
         val name = engines[engine].name
         val mine = session.messages.filter { !it.isStatus }
-        if (mine.isNotEmpty()) {
-            // Already here, so it can be read and answered while the page is asked for news.
-            mainScope.launch {
-                val loaded = readHistory(engine, chat.id)
-                if (currentSession !== session || isRunning) return@launch
-                if (loaded.size > mine.size) takeOver(session, mine, loaded)
-                showOpenQuestion(engine, session)
-            }
-        } else launchTask {
+        if (runOf(session) != null) return
+        // Already here, so it can be read and answered while the page is asked for news.
+        if (mine.isNotEmpty()) readNews(engine, chat.id, session)
+        else launchTask(quiet = true) {
+            claim(engine)
             setSteps(listOf(ProgressStep("Loading chat from $name", chat.title, StepState.BUSY)), canSkip = false)
             val loaded = readHistory(engine, chat.id)
             if (loaded.isEmpty()) addStatusOnce("$name did not show this chat. Check AI accounts, then open it again.")
@@ -2629,7 +2957,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun showOpenQuestion(engine: Int, session: ChatSession) {
         if (session.messages.lastOrNull()?.let { it.isUser || ASK in it.text } != false) return
         for (tick in 0 until 8) {
-            val wv = webViews[engine] ?: return
+            val wv = web(engine) ?: return
             if (currentSession !== session || isRunning) return
             if (diagnoseEngine(engine).hasInput || tick > 5) {
                 val ask = readSnapshot(wv, engine, "").ask
@@ -2644,6 +2972,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Not saved, so a chat that failed to load stays empty and can simply be opened again. */
     private fun addStatusOnce(text: String) {
+        if (!onScreen) return
         chatMessages.add(ChatMessage(isUser = false, senderLabel = ChatMessage.STATUS, text = text))
         chatAdapter.notifyItemInserted(chatMessages.size - 1)
     }
@@ -2658,7 +2987,7 @@ class MainActivity : AppCompatActivity() {
         var stable = 0
         repeat(40) {
             delay(700)
-            val wv = webViews[EngineConfigStore.IDX_GEMINI] ?: return@repeat
+            val wv = web(EngineConfigStore.IDX_GEMINI) ?: return@repeat
             if (!requestFailed) {
                 val o = evalJson(wv, JsOrchestratorEngine.buildRequestGeminiHistoryJs(id))
                 when (o?.optString("state")) {
@@ -2705,7 +3034,7 @@ class MainActivity : AppCompatActivity() {
                 settings.nightMode = NIGHT_MODES[i]
                 styleSegments(themeTabs(), i)
                 AppCompatDelegate.setDefaultNightMode(NIGHT_MODES[i])
-                if (isRunning) toast("The new look appears when the current task is done")
+                if (runs.isNotEmpty()) toast("The new look appears when the chats are done with their work")
             }
         }
         binding.rowTeam.setOnClickListener { setMode(MODE_TEAM) }
@@ -2755,7 +3084,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun chooseSingleAi() {
-        if (busy()) return
         val names = engines.map { it.name }.toTypedArray()
         val checked = if (settings.mode == MODE_TEAM) settings.lastSingle else settings.mode
         MaterialAlertDialogBuilder(this)
@@ -2840,7 +3168,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage("All pictures in the app get smaller, and videos and ZIP copies in the app are deleted. Download what you want to keep in full size first. Your chats and sign-ins stay.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Free up") { _, _ ->
-                webViews.firstOrNull { it != null }?.clearCache(true)
+                pages.firstNotNullOfOrNull { it.web }?.clearCache(true)
                 mainScope.launch {
                     tidyStorage(limit = 0)
                     delay(500)
@@ -2872,7 +3200,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun editUrls() {
-        if (busy()) return
+        if (runs.isNotEmpty()) {
+            toast("Wait until the chats are done with their work")
+            return
+        }
         val v = DialogUrlsBinding.inflate(layoutInflater)
         val fields: List<EditText> = listOf(v.etUrl0, v.etUrl1, v.etUrl2, v.etUrl3)
         fields.forEachIndexed { i, f -> f.setText(engines[i].url) }
@@ -2916,7 +3247,7 @@ class MainActivity : AppCompatActivity() {
     private enum class Permission { DECLINE, ONCE, ALWAYS }
 
     /** Where files made in this chat go, or null when they stay on the phone. */
-    private fun chatTarget(): GitHubPublisher.Target? = currentSession
+    private fun chatTarget(): GitHubPublisher.Target? = thisChat
         .takeIf { it.pushRepo.isNotEmpty() && GitHubSyncManager.isConnected(this) }
         ?.let { GitHubPublisher.Target(it.pushRepo, it.pushBranch) }
 
@@ -2924,16 +3255,16 @@ class MainActivity : AppCompatActivity() {
     private fun sendWithGitHub(prompt: String, files: List<StagedAttachment>, wish: PushIntent.Result) {
         if (busy()) return
         val attachedZip = files.singleOrNull()?.takeIf { it.name.endsWith(".zip", ignoreCase = true) }
-        val lastZip = currentSession.messages.lastOrNull { it.zipFile?.exists() == true }?.zipFile
+        val lastZip = thisChat.messages.lastOrNull { it.zipFile?.exists() == true }?.zipFile
         showUserMessage(prompt, files)
         launchTask {
             setSteps(listOf(ProgressStep("Checking your GitHub repository", "", StepState.BUSY)), canSkip = false)
             var named: String? = null
             val target = try {
                 named = wish.repo ?: ownRepoNamedIn(prompt)
-                val repo = named ?: currentSession.pushRepo.ifEmpty { GitHubSyncManager.getSelectedRepo(this) }
+                val repo = named ?: thisChat.pushRepo.ifEmpty { GitHubSyncManager.getSelectedRepo(this) }
                 val branch = wish.branch ?: when {
-                    repo.equals(currentSession.pushRepo, true) -> currentSession.pushBranch
+                    repo.equals(thisChat.pushRepo, true) -> thisChat.pushBranch
                     repo.equals(GitHubSyncManager.getSelectedRepo(this), true) -> GitHubSyncManager.getSelectedBranch(this)
                     else -> null
                 }
@@ -2949,9 +3280,9 @@ class MainActivity : AppCompatActivity() {
                 if (!onlyCommand) runAi(prompt, files)
                 return@launchTask
             }
-            if (currentSession.pushRepo != target.repo || currentSession.pushBranch != target.branch) currentSession.pushSha = ""
-            currentSession.pushRepo = target.repo
-            currentSession.pushBranch = target.branch
+            if (thisChat.pushRepo != target.repo || thisChat.pushBranch != target.branch) thisChat.pushSha = ""
+            thisChat.pushRepo = target.repo
+            thisChat.pushBranch = target.branch
             saveSessions()
             if (zipName != null) {
                 val changes = withContext(Dispatchers.IO) {
@@ -2964,7 +3295,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (changes.isNullOrEmpty()) addStatus("Could not find any files in $zipName.") else publish(target, changes, prompt)
             } else if (onlyCommand && files.isEmpty()) {
-                val again = if (allowedOnce == null) "" else " You allowed one upload. LimeAI asks again before the one after it."
+                val again = if (thisChat.id !in allowedOnce) "" else " You allowed one upload. LimeAI asks again before the one after it."
                 addStatus("Files made in this chat will go to ${target.repo}, branch ${target.branch}.$again")
             } else {
                 runWithGitHub(prompt, files, target, asked = true)
@@ -2994,7 +3325,7 @@ class MainActivity : AppCompatActivity() {
                 if (!mayUpload(target, zip.name)) return@launchTask
                 val changes = withContext(Dispatchers.IO) { ZipPackager.readZip(zip.inputStream()) }
                 if (changes.isEmpty()) addStatus("There are no files in ${zip.name}.")
-                else publish(target, changes, currentSession.title)
+                else publish(target, changes, thisChat.title)
             } catch (e: GitHubPublisher.Problem) {
                 addStatus(e.message.orEmpty())
             } catch (_: java.io.IOException) {
@@ -3005,17 +3336,16 @@ class MainActivity : AppCompatActivity() {
 
     /** An upload changes a real repository, so it needs a yes: for this time, or for this repository from now on. */
     private suspend fun mayUpload(target: GitHubPublisher.Target, what: String?): Boolean {
-        val once = currentSession.id to target.repo
-        if (target.repo in GitHubSyncManager.alwaysAllowed(this) || allowedOnce == once) return true
-        tellIfAway("LimeAI needs your permission", "Upload to ${target.repo}?")
+        if (target.repo in GitHubSyncManager.alwaysAllowed(this) || allowedOnce[thisChat.id] == target.repo) return true
+        tell("LimeAI needs your permission", "Upload to ${target.repo}?")
         val answer = askInChat(target, what)
         when (answer) {
             Permission.DECLINE -> {
-                currentSession.pushRepo = ""
+                thisChat.pushRepo = ""
                 addStatus("Nothing is uploaded. Ask again in the chat whenever you want it on GitHub.")
                 return false
             }
-            Permission.ONCE -> allowedOnce = once
+            Permission.ONCE -> allowedOnce[thisChat.id] = target.repo
             Permission.ALWAYS -> {
                 GitHubSyncManager.allowAlways(this, target.repo)
                 renderSettings()
@@ -3027,12 +3357,32 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    /** Shows the question as a card over the message box until it is answered or the task is stopped. */
+    /** Asks in the chat, and waits for the answer or until the work is stopped. */
     private suspend fun askInChat(target: GitHubPublisher.Target, what: String?): Permission {
+        val run = work ?: return Permission.DECLINE
+        try {
+            return suspendCancellableCoroutine { cont ->
+                run.question = Question(target, what) { if (cont.isActive) cont.resume(it) }
+                showQuestion()
+                if (onScreen) binding.rvChat.post { binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1) }
+            }
+        } finally {
+            run.question = null
+            if (!isDestroyed) showQuestion()
+        }
+    }
+
+    /** The question of the open chat stands as a card over the message box until it is answered. */
+    private fun showQuestion() {
         val card = binding.permissionCard
+        val question = runOf(currentSession)?.question
+        card.root.isVisible = question != null
+        binding.inputBox.isVisible = question == null
+        if (question == null) return
+        val target = question.target
         card.tvTarget.text = getString(R.string.repo_and_branch, target.repo, target.branch)
         card.tvWhat.text = buildString {
-            append(if (what != null) "$what goes there as one commit." else "Files made in this chat go there.")
+            append(if (question.what != null) "${question.what} goes there as one commit." else "Files made in this chat go there.")
             append(" Files with the same name are replaced. The AI sites get the code of this project.")
             if (target.repo.equals(AppUpdater.REPO, true)) append(" This is LimeAI's own repository, so a finished build updates this app.")
         }
@@ -3045,35 +3395,21 @@ class MainActivity : AppCompatActivity() {
             card.tvMore.isVisible = !card.tvMore.isVisible
             card.ivMore.rotation = if (card.tvMore.isVisible) 180f else 0f
         }
-        card.root.isVisible = true
-        binding.inputBox.isVisible = false
-        binding.rvChat.post { binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1) }
-        try {
-            return suspendCancellableCoroutine { cont ->
-                fun choose(p: Permission) {
-                    if (cont.isActive) cont.resume(p)
-                }
-                card.btnAllow.setOnClickListener { choose(Permission.ONCE) }
-                card.btnAlways.setOnClickListener { choose(Permission.ALWAYS) }
-                card.btnDecline.setOnClickListener { choose(Permission.DECLINE) }
-            }
-        } finally {
-            card.root.isVisible = false
-            binding.inputBox.isVisible = true
-        }
+        card.btnAllow.setOnClickListener { question.answer(Permission.ONCE) }
+        card.btnAlways.setOnClickListener { question.answer(Permission.ALWAYS) }
+        card.btnDecline.setOnClickListener { question.answer(Permission.DECLINE) }
     }
 
     /** Lets the AI work on the project in the repository and uploads what it makes. */
     private suspend fun runWithGitHub(prompt: String, files: List<StagedAttachment>, target: GitHubPublisher.Target, asked: Boolean) {
-        TaskService.start(this)
         val context = try {
             setSteps(listOf(ProgressStep("Reading ${target.repo}", "", StepState.BUSY)), canSkip = false)
             val github = GitHubPublisher(this)
             val head = github.head(target)
-            val isNew = head != null && head.sha != currentSession.pushSha
+            val isNew = head != null && head.sha != thisChat.pushSha
             val project = if (head != null && isNew) github.readProject(target, head) else null
             val file = project?.let { text ->
-                withContext(Dispatchers.IO) { File(cacheDir, ProjectFiles.REPO_FILE).apply { writeText(text) } }
+                withContext(Dispatchers.IO) { workFile(ProjectFiles.REPO_FILE).apply { writeText(text) } }
             }
             GitHubContext(ProjectFiles.note(target.repo, attached = file != null, exists = head != null && !isNew), file) to head?.sha.orEmpty()
         } catch (e: GitHubPublisher.Problem) {
@@ -3082,16 +3418,16 @@ class MainActivity : AppCompatActivity() {
         }
         val draft = runAi(prompt, files, context.first)
         if (draft == null) {
-            allowedOnce = null
-            tellIfAway("LimeAI stopped", "There was no answer. Open the app to see why.")
+            allowedOnce -= thisChat.id
+            tell("LimeAI stopped", "There was no answer. Open the app to see why.")
             return
         }
-        currentSession.pushSha = context.second
+        thisChat.pushSha = context.second
         val changes = ProjectFiles.changesIn(draft)
         if (changes.isEmpty()) {
-            allowedOnce = null
+            allowedOnce -= thisChat.id
             if (asked && draft.none { ASK in it }) addStatus("This answer has no project files, so nothing was uploaded.")
-            tellIfAway("Your answer is ready", currentSession.title)
+            tell("Your answer is ready", "")
         } else if (mayUpload(target, null)) {
             publish(target, changes, prompt)
         }
@@ -3103,7 +3439,7 @@ class MainActivity : AppCompatActivity() {
             ProgressStep(title, "", if (i < at) StepState.DONE else if (i == at) StepState.BUSY else StepState.WAITING)
         }, canSkip = false)
         // The answer above can be long, and the build is what matters now.
-        binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1)
+        if (onScreen) binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1)
     }
 
     /**
@@ -3111,8 +3447,7 @@ class MainActivity : AppCompatActivity() {
      * error, fixes its code, and it starts over.
      */
     private suspend fun publish(target: GitHubPublisher.Target, first: List<ProjectFiles.Change>, prompt: String) {
-        TaskService.start(this)
-        allowedOnce = null
+        allowedOnce -= thisChat.id
         val github = GitHubPublisher(this)
         val log = mutableListOf<String>()
         var changes = first
@@ -3129,7 +3464,7 @@ class MainActivity : AppCompatActivity() {
                     val title = prompt.lineSequence().first().take(60)
                     val message = if (fixes == 0) "LimeAI: $title" else "LimeAI: fix the build, try $fixes"
                     val upload = github.upload(target, resolved.files, message, ::setStepNote)
-                    currentSession.pushSha = upload.sha
+                    thisChat.pushSha = upload.sha
                     paths = upload.paths
                     val count = if (upload.count == 1) "1 file" else "${upload.count} files"
                     if (!upload.changed && fixes > 0) {
@@ -3196,7 +3531,7 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: GitHubPublisher.Problem) {
             addStatus(e.message.orEmpty())
-            tellIfAway("GitHub upload stopped", e.message.orEmpty())
+            tell("GitHub upload stopped", e.message.orEmpty())
         }
     }
 
@@ -3204,10 +3539,10 @@ class MainActivity : AppCompatActivity() {
     private suspend fun askForFix(
         github: GitHubPublisher, target: GitHubPublisher.Target, report: String, paths: Set<String>, attempt: Int
     ): List<ProjectFiles.Change>? {
-        val team = currentSession.mode == MODE_TEAM
-        val writer = if (!team) currentSession.mode
-        else currentSession.messages.lastOrNull { it.zipFile != null && it.engine >= 0 }?.engine ?: EngineConfigStore.IDX_GEMINI
-        val checker = if (team) TeamOrder.decode(currentSession.team).firstOrNull { it.checks && it.engine != writer }?.engine else null
+        val team = thisChat.mode == MODE_TEAM
+        val writer = if (!team) thisChat.mode
+        else thisChat.messages.lastOrNull { it.zipFile != null && it.engine >= 0 }?.engine ?: EngineConfigStore.IDX_GEMINI
+        val checker = if (team) TeamOrder.decode(thisChat.team).firstOrNull { it.checks && it.engine != writer }?.engine else null
         val name = engines[writer].name
         setSteps(listOf(ProgressStep("Reading the failed files", "", StepState.BUSY)), canSkip = false)
         val inReport = FILE_NAME_IN_REPORT.findAll(report).map { it.value }.toSet()
@@ -3232,7 +3567,7 @@ class MainActivity : AppCompatActivity() {
         beginLive(writer, "Fixing the build, try $attempt of $MAX_FIXES")
         if (!attachFiles(writer, emptyList())) return null
         val reply = sendAndWaitForReply(writer, ProjectFiles.fixRequest(target.repo, report, advice, current, attempt)) ?: return null
-        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, currentSession.title) }
+        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, thisChat.title) }
         addAnswer(reply, zip, "$name, fix $attempt", advice, writer)
         return ProjectFiles.changesIn(reply).ifEmpty { null }
     }
@@ -3240,11 +3575,7 @@ class MainActivity : AppCompatActivity() {
     /** The last message of an upload, also as a notification when the user is in another app. */
     private suspend fun finish(text: String, summary: String, log: List<String>) {
         addAnswer(text, null, summary, log.joinToString("\n\n"))
-        tellIfAway(summary, MarkdownText.style(text, 0, android.graphics.Typeface.DEFAULT).toString().lineSequence().first())
-    }
-
-    private fun tellIfAway(title: String, text: String) {
-        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) TaskService.tell(this, title, text)
+        tell(summary, MarkdownText.style(text, 0, android.graphics.Typeface.DEFAULT).toString().lineSequence().first())
     }
 
     private fun resetAlwaysAllowed() {

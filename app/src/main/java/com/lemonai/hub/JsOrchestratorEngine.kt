@@ -11,6 +11,17 @@ object JsOrchestratorEngine {
             "Document.prototype.hasFocus=()=>true}catch(e){}"
 
     /**
+     * A page draws nothing while the app is not in view, and some sites wait for that before they
+     * go on. Their work then goes on by the clock.
+     */
+    const val KEEP_GOING_JS =
+        "(function(){if(window.__limeGoing)return;window.__limeGoing=true;const draw=window.requestAnimationFrame.bind(window)," +
+            "drop=window.cancelAnimationFrame.bind(window),late=new Map();window.requestAnimationFrame=f=>{let done=false;" +
+            "const go=t=>{if(done)return;done=true;clearTimeout(late.get(id));late.delete(id);f(t)};const id=draw(go);" +
+            "late.set(id,setTimeout(()=>{if(!done){drop(id);go(performance.now())}},300));return id};" +
+            "window.cancelAnimationFrame=id=>{clearTimeout(late.get(id));late.delete(id);drop(id)}})()"
+
+    /**
      * Converts a rendered reply back to Markdown. Plain innerText drops the ``` fences,
      * and without them neither the ZIP packager nor the chat screen can find the code.
      */
@@ -36,8 +47,10 @@ object JsOrchestratorEngine {
                 return r.width <= 1 && r.height <= 1 && (s.overflow !== 'visible' || s.clipPath !== 'none');
             }
             const shown = el => { for (let e = el; e && e !== root.parentElement; e = e.parentElement) if (hidden(e)) return false; return true; };
+            // Icons are often words in a special font: "content_copy" is drawn as two sheets of paper.
+            const icon = el => !el.children.length && /symbol|icon/i.test(look(el).fontFamily) && /^\s*[a-z0-9_]+\s*$/.test(el.textContent);
             const words = el => el.nodeType === 3 ? el.textContent.replace(/\s+/g, ' ')
-                : el.nodeType !== 1 || /^(SVG|SCRIPT|STYLE|TEMPLATE|MAT-ICON)$/i.test(el.tagName) || hidden(el) ? ''
+                : el.nodeType !== 1 || /^(SVG|SCRIPT|STYLE|TEMPLATE|MAT-ICON)$/i.test(el.tagName) || hidden(el) || icon(el) ? ''
                 : Array.from(el.childNodes).map(words).join(BLOCK.test(el.tagName) || /flex|grid/.test(look(el).display) ? ' ' : '');
             const wordsOf = el => words(el).replace(/\s+/g, ' ').trim();
 
@@ -278,6 +291,24 @@ object JsOrchestratorEngine {
                 return '\n\n' + mark + 'writing\n' + t + '\n' + mark + '\n\n';
             }
 
+            // ---- a small app or a document that the AI made. The page shows a card with its name and a button to open it.
+            const apps = new Map();
+            for (const b of root.querySelectorAll('button,[role="button"],a')) {
+                if (b.closest('pre,code-block,.cm-editor') || (b.tagName === 'A' && b.closest('p,li,td')) || !shown(b)) continue;
+                const label = (b.getAttribute('aria-label') || '').trim(), said = wordsOf(b);
+                const whole = /\b(?:artifact|canvas|immersive)\b|^preview contents$/i.test(label) && said.length > 2 && said.length <= 160 && !/^(?:open|view|preview|close)\b.{0,12}$/i.test(said);
+                if (whole) { apps.set(b, (b.innerText || '').trim().split('\n').map(l => l.trim()).find(l => l.length > 2) || said); continue; }
+                if (!/^(?:open|view|preview|launch|try it)(?: (?:it|app|preview|canvas|artifact|in canvas|document|website))?$/i.test(said || label)) continue;
+                let e = b.parentElement;
+                const rest = n => Array.from(n.childNodes).map(function take(k) { return k === b || (k.nodeType === 1 && (k.tagName === 'BUTTON' || k.getAttribute('role') === 'button')) ? '' : k.nodeType === 1 && k.contains(b) ? rest(k) : words(k); }).join(' ').replace(/\s+/g, ' ').trim();
+                while (e && e !== root && rest(e).length < 2) e = e.parentElement;
+                if (!e || e === root || e.closest('pre,code-block') || rest(e).length > 140 || e.querySelector('pre,code-block,.cm-editor,table') || (e.parentElement !== root && e.parentElement.querySelector('pre,.cm-editor'))) continue;
+                const title = rest(e);
+                // The preview under the name belongs to the card.
+                while (e.parentElement && e.parentElement !== root && rest(e.parentElement) === title) e = e.parentElement;
+                if (!Array.from(apps.keys()).some(o => o.contains(e))) apps.set(e, title);
+            }
+
             const controls = Array.from(root.querySelectorAll(CONTROLS)).filter(c => {
                 if (written.some(w => w.contains(c))) return false;
                 if (c.closest('pre,code-block,.cm-editor')) return false;
@@ -372,8 +403,9 @@ object JsOrchestratorEngine {
                 if (n.nodeType !== 1) return '';
                 const tag = n.tagName.toUpperCase();
                 if (/^(SCRIPT|STYLE|MAT-ICON|TEMPLATE|INPUT|TEXTAREA|SELECT)$/.test(tag)) return tag === 'INPUT' && n.type === 'checkbox' ? (n.checked ? '☑ ' : '☐ ') : '';
-                if (n !== root && hidden(n)) return '';
+                if (n !== root && (hidden(n) || icon(n))) return '';
                 if (writings.has(n)) return writing(writings.get(n));
+                if (apps.has(n)) return '\n\n<LimeApp title="' + esc(apps.get(n)) + '"/>\n\n';
                 if (forms.has(n)) { forms.delete(n); const t = form(n); forms.set(n, true); return t; }
                 if (n.matches('.katex,.katex-display,.math-block,.math-inline,math')) return formula(n);
                 if (n.getAttribute('aria-hidden') === 'true') return tag === 'SVG' ? '' : pictures(n, 100);
@@ -672,6 +704,36 @@ object JsOrchestratorEngine {
         """.trimIndent()
     }
 
+    /** Presses the button that opens the app or document [title] on its page. "state" is OK or NONE. */
+    fun buildOpenAppJs(title: String): String {
+        val textJson = JSONObject.quote(title)
+        return """
+            (function() {
+                // The page before it still stands for a moment when another one loads.
+                if (window.__limeOld) return JSON.stringify({ state: 'NONE' });
+                const title = $textJson;
+                const flat = t => (t || '').replace(/\s+/g, ' ').trim();
+                const seen = e => { const r = e.getBoundingClientRect(); return r.width > 8 && r.height > 8 && getComputedStyle(e).visibility !== 'hidden'; };
+                const OPEN = /^(?:open|view|preview|launch|try it)(?: (?:it|app|preview|canvas|artifact|in canvas|document|website))?$/i;
+                const name = b => flat(Array.from(b.childNodes).map(c => c.nodeType === 3 ? c.data : c.nodeType === 1 && !c.matches('mat-icon,svg,.google-symbols') && !/symbol|icon/i.test(getComputedStyle(c).fontFamily) ? c.textContent : '').join(' '));
+                const all = Array.from(document.querySelectorAll('button,[role="button"],a')).filter(b => seen(b) && !b.closest('nav,aside,header,pre,code-block'));
+                const labelled = b => /\b(?:artifact|canvas|immersive)\b|^preview contents$/i.test(b.getAttribute('aria-label') || '');
+                const cards = all.filter(b => OPEN.test(name(b)) || OPEN.test(flat(b.getAttribute('aria-label'))) || labelled(b));
+                // The button whose card has this name. The newest one wins.
+                const near = b => { for (let e = b, i = 0; e && i < 7; e = e.parentElement, i++) { const t = flat(e.textContent); if (title && t.includes(title)) return i; if (t.length > 400) break; } return -1; };
+                let best = title ? cards.filter(b => near(b) >= 0).reverse().sort((a, b) => near(a) - near(b))[0] : cards.pop();
+                if (!best && title) {
+                    const w = document.createTreeWalker(document.body, 4);
+                    for (let t = w.nextNode(); t; t = w.nextNode()) if (flat(t.data) === title && seen(t.parentElement) && !t.parentElement.closest('nav,aside,header')) best = t.parentElement.closest('button,[role="button"],a') || t.parentElement;
+                }
+                if (!best) return JSON.stringify({ state: 'NONE' });
+                best.scrollIntoView({ block: 'center' });
+                best.click();
+                return JSON.stringify({ state: 'OK' });
+            })();
+        """.trimIndent()
+    }
+
     /** Wakes a page up that does not get its message sent. */
     fun buildNudgeJs(): String = """
             (function() {
@@ -844,15 +906,24 @@ object JsOrchestratorEngine {
         const askCard = () => {
             const flat = t => (t || '').replace(/\s+/g, ' ').trim();
             const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+            // Icons are often words in a special font: "content_copy" is drawn as two sheets of paper.
+            const fonts = new Map();
+            const icon = e => {
+                if (e.closest('mat-icon,svg,style,script,.google-symbols,.material-icons,.material-symbols-outlined,.sr-only,.cdk-visually-hidden')) return true;
+                if (!fonts.has(e)) fonts.set(e, /symbol|icon/i.test(getComputedStyle(e).fontFamily));
+                return fonts.get(e);
+            };
             const parts = e => {
                 const out = [];
                 const w = document.createTreeWalker(e, 4);
                 for (let t = w.nextNode(); t; t = w.nextNode()) {
-                    if (flat(t.data) && !t.parentElement.closest('mat-icon,svg,style,script,.google-symbols,.material-icons,.material-symbols-outlined,.sr-only,.cdk-visually-hidden')) out.push(flat(t.data));
+                    if (flat(t.data) && !/^[a-z]+(?:_[a-z0-9]+)+$/.test(flat(t.data)) && !icon(t.parentElement)) out.push(flat(t.data));
                 }
                 return out;
             };
-            const OFF = 'nav,aside,header,pre,table,[role="toolbar"],[role="menu"],.markdown,message-content,.font-claude-response,.font-claude-message,[data-message-author-role],[data-turn="user"],user-query';
+            const OFF = 'nav,aside,header,pre,table,[role="toolbar"],[role="menu"],.markdown,message-content,.font-claude-response,.font-claude-message,[data-message-author-role],[data-turn="user"],user-query,[data-test-id="user-query"],[data-testid="user-message"],[data-user-message-bubble]';
+            // Buttons that belong to a message and are no answers.
+            const TOOL = /^(?:copy|edit|share|retry|redo|regenerate|like|dislike|delete|more|expand|collapse|show (?:more|less)|read aloud|listen|download|save|good response|bad response|undo)(?: (?:text|prompt|message|response|code|options))?$/i;
             const WRITE = 'textarea,input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]):not([type="file"]),[contenteditable="true"]';
             const PRESS = 'button,[role="button"],label,[role="radio"],[role="checkbox"],[role="option"],[role="menuitemradio"],a';
             const groups = [];
@@ -876,7 +947,7 @@ object JsOrchestratorEngine {
             if (loose) {
                 const lists = new Map();
                 for (const e of document.body.querySelectorAll('button,[role="button"]')) {
-                    if (e.closest(OFF) || !seen(e) || !/\p{L}{2}/u.test(parts(e).join(' '))) continue;
+                    if (e.closest(OFF) || !seen(e) || !/\p{L}{2}/u.test(parts(e).join(' ')) || TOOL.test(parts(e).join(' '))) continue;
                     let box = e.parentElement;
                     if (box.children.length === 1 && box.parentElement) box = box.parentElement;
                     lists.set(box, (lists.get(box) || []).concat(e));
@@ -895,6 +966,8 @@ object JsOrchestratorEngine {
                         if (flat(t.data) && !own.closest('button,[role="button"],mat-icon,svg,style,script,.sr-only,.cdk-visually-hidden') && !/^\d+ ?(?:of|\/) ?\d+$/i.test(flat(t.data))) before.push(flat(t.data));
                     }
                     const question = before.join(' ').trim();
+                    // What the user answered before stands there as a message of the user.
+                    if (/^(?:you )?(?:responded|answered|replied) to \d+ questions?\b/i.test(question)) break;
                     if (question.length > 600 || card.querySelector('message-content,.markdown,.font-claude-response,[data-message-author-role]')) break;
                     const input = Array.from(card.querySelectorAll(WRITE)).find(seen) || null;
                     const buttons = Array.from(card.querySelectorAll('button,[role="button"]')).filter(b => !inRows(b) && seen(b));
@@ -983,6 +1056,15 @@ object JsOrchestratorEngine {
                         }
                     }
 
+                    // The card of an app that the AI made can stand next to the text as well.
+                    if (last && idx !== 3) {
+                        const turn = last.closest('model-response, [data-test-id="model-response"], [data-turn="assistant"], [data-message-author-role="assistant"], [data-test-render-count]');
+                        if (turn && turn !== last && Array.from(turn.querySelectorAll('button,[role="button"]')).some(b => !last.contains(b) && /\b(?:open|artifact|canvas)\b/i.test((b.getAttribute('aria-label') || '') + ' ' + b.textContent))) {
+                            const cards = (toMarkdown(turn).match(/<LimeApp [^\n]*?"\/>/g) || []).filter(c => !latestText.includes(c));
+                            if (cards.length) latestText = cards.join('\n\n') + '\n\n' + latestText;
+                        }
+                    }
+
                     // The site may have been renamed. The answer is then what comes after the message.
                     // Not for Gemini: its page text around the answer is buttons and notices.
                     const editor = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).filter(e => !(last && last.contains(e))).pop();
@@ -1008,7 +1090,11 @@ object JsOrchestratorEngine {
                     }
                     const question = places.length ? places[Math.min($seenBefore, places.length - 1)] : null;
                     let after = false, unsent = '';
-                    const card = askCard();
+                    const people = 'user-query, [data-test-id="user-query"], [data-message-author-role="user"], [data-turn="user"], [data-testid="user-message"], [data-user-message-bubble]';
+                    const spoke = Array.from(document.querySelectorAll(people)).pop();
+                    let card = askCard();
+                    // A question from before the last message has its answer already.
+                    for (const m of [question, spoke]) if (card && m && (card.card.contains(m) || m.contains(card.card) || card.card.compareDocumentPosition(m) & 4)) card = null;
                     if (last && question) after = Boolean(question.compareDocumentPosition(last) & 4);
                     if (!latestText && idx !== 1 && question) {
                         // Times and "Seen" under a message are no answer.
@@ -1073,7 +1159,7 @@ object JsOrchestratorEngine {
                         // The first words are often only "Thinking".
                         if (streaming && latestText.length < 60 && !latestText.includes('\n')) { activity.push(latestText.replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim()); latestText = ''; }
                     } else if (idx !== 3) {
-                        const mine = Array.from(document.querySelectorAll('user-query, [data-test-id="user-query"], [data-message-author-role="user"], [data-turn="user"], [data-testid="user-message"]')).pop();
+                        const mine = spoke;
                         const start = mine && !(question && (mine.contains(question) || mine.compareDocumentPosition(question) & 4)) ? mine : question;
                         if (start) {
                         const answers = nodes.filter(n => start.compareDocumentPosition(n) & 4);
@@ -1091,9 +1177,9 @@ object JsOrchestratorEngine {
                             const r = block.getBoundingClientRect();
                             if (r.width < 4 || r.height < 4 || (editor && r.top >= editor.getBoundingClientRect().top - 4)) continue;
                             let said = block.innerText || '';
-                            for (const icon of block.querySelectorAll('mat-icon,.google-symbols,.material-icons,.material-symbols-outlined')) said = said.replace(icon.innerText, '');
+                            for (const e of block.querySelectorAll('*')) if (!e.children.length && (e.innerText || '').trim() && (e.matches('mat-icon,.google-symbols,.material-icons,.material-symbols-outlined') || /symbol|icon/i.test(getComputedStyle(e).fontFamily))) said = said.replace(e.innerText, '');
                             for (const line of said.split('\n').map(flat)) {
-                                if (line.length < 2 || line.length > 160 || activity.includes(line) || !/[\p{L}\p{N}]/u.test(line)) continue;
+                                if (line.length < 2 || line.length > 160 || activity.includes(line) || !/[\p{L}\p{N}]/u.test(line) || /^[a-z]+(?:_[a-z0-9]+)+$/.test(line)) continue;
                                 if (/^(?:show (?:thinking|more|less)|copy|copied|edit|share|retry|regenerate|sources?|good response|bad response|read aloud|more(?: actions)?|(?:chatgpt|gemini|claude)(?: said:?)?|you said:?)$|can make mistakes|double-check/i.test(line) || /^\d{1,2}[:.]\d{2}(?: ?[ap]m)?$/i.test(line)) continue;
                                 activity.push(line);
                             }
@@ -1107,7 +1193,7 @@ object JsOrchestratorEngine {
                         next: next.slice(0, 6),
                         ask: ask,
                         asked: places.length,
-                        activity: activity.filter(t => t).slice(-6),
+                        activity: activity.filter(t => t).slice(-40),
                         unsent: unsent,
                         streaming: streaming,
                         after: after,
@@ -1454,7 +1540,7 @@ object JsOrchestratorEngine {
                     if (typeof user === 'string' && user.trim()) out.push({ user: true, text: user.trim() });
                     if (typeof answer === 'string' && answer.trim()) {
                         // Pictures are only placeholders in this text.
-                        const text = answer.replace(/https?:\/\/googleusercontent\.com\/\w+\/\d+/g, '').trim();
+                        const text = answer.replace(/https?:\/\/googleusercontent\.com\/immersive_entry_chip\/\d+/g, '\n\n<LimeApp title=""/>\n\n').replace(/https?:\/\/googleusercontent\.com\/\w+\/\d+/g, '').replace(/\n{3,}/g, '\n\n').trim();
                         out.push({ user: false, text: text || 'This answer has only pictures. Open Gemini under AI accounts to see it.' });
                     }
                 }

@@ -76,6 +76,10 @@
             android:lineSpacingMultiplier="1.2"
             android:paddingBottom="10dp"
             android:textIsSelectable="true"/>
+        <com.lemonai.hub.ThinkingView
+            android:id="@+id/thinking"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"/>
         <LinearLayout
             android:id="@+id/bodyContainer"
             android:layout_width="match_parent"

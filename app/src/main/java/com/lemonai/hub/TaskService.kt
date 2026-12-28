@@ -17,7 +17,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
-/** Keeps the app alive while a GitHub build runs, so that the user can leave and gets told when it is done. */
+/** Keeps the app alive while AIs work in its chats, so that the user can leave and gets told when they are done. */
 class TaskService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -26,7 +26,7 @@ class TaskService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Android ends an app that does not do this, even when the work is over already.
-        val shown = notification(this, "Working on your GitHub project", "You can use other apps in the meantime.", QUIET)
+        val shown = workNote(this)
         try {
             ServiceCompat.startForeground(this, WORK_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } catch (_: RuntimeException) {
@@ -37,7 +37,7 @@ class TaskService : Service() {
         if (!wanted) stopSelf()
         else if (wakeLock == null) {
             wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LimeAI:github").apply { acquire(2 * 60 * 60 * 1000L) }
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LimeAI:work").apply { acquire(2 * 60 * 60 * 1000L) }
         }
         return START_NOT_STICKY
     }
@@ -56,11 +56,23 @@ class TaskService : Service() {
         private const val RESULT = "github_result"
         private const val WORK_ID = 1
         private const val RESULT_ID = 2
+        /** The number of the chat that a notification is about. */
+        const val CHAT = "chat"
+        /** How many chats are working. */
+        private var chats = 0
         private var wanted = false
         private var running = false
 
-        fun start(context: Context) {
-            if (wanted) return
+        fun start(context: Context, working: Int) {
+            val changed = chats != working
+            chats = working
+            if (wanted) {
+                if (changed && running && canNotify(context)) try {
+                    NotificationManagerCompat.from(context).notify(WORK_ID, workNote(context))
+                } catch (_: SecurityException) {
+                }
+                return
+            }
             wanted = true
             try {
                 ContextCompat.startForegroundService(context, Intent(context, TaskService::class.java))
@@ -79,32 +91,39 @@ class TaskService : Service() {
             android.os.Build.VERSION.SDK_INT < 33 ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-        fun tell(context: Context, title: String, text: String) {
+        fun tell(context: Context, title: String, text: String, chat: String) {
             if (!canNotify(context)) return
             try {
-                NotificationManagerCompat.from(context).notify(RESULT_ID, notification(context, title, text, RESULT))
+                NotificationManagerCompat.from(context).notify(chat, RESULT_ID, notification(context, title, text, RESULT, chat))
             } catch (_: SecurityException) {
             }
         }
 
-        fun clear(context: Context) = NotificationManagerCompat.from(context).cancel(RESULT_ID)
+        fun clear(context: Context) = NotificationManagerCompat.from(context).cancelAll()
 
-        private fun notification(context: Context, title: String, text: String, channel: String): Notification {
+        private fun workNote(context: Context) = notification(
+            context, if (chats > 1) "LimeAI is working in $chats chats" else "LimeAI is working",
+            "You can use other apps in the meantime.", QUIET
+        )
+
+        private fun notification(context: Context, title: String, text: String, channel: String, chat: String = ""): Notification {
             val quiet = channel == QUIET
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(
                     channel,
-                    if (quiet) "GitHub work in progress" else "GitHub results",
+                    if (quiet) "Work in progress" else "Answers and results",
                     if (quiet) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
                 )
             )
-            val open = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent(context, MainActivity::class.java)
+            val open = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(CHAT, chat)
             return NotificationCompat.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                .setContentIntent(PendingIntent.getActivity(context, chat.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 .setOngoing(quiet)
                 .setAutoCancel(!quiet)
                 .build()

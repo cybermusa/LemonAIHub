@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:baselineAligned="false"
+    android:orientation="horizontal">
+    <FrameLayout
+        android:layout_width="24dp"
+        android:layout_height="match_parent"
+        android:layout_marginEnd="14dp">
+        <View
+            android:layout_width="1dp"
+            android:layout_height="match_parent"
+            android:layout_gravity="center_horizontal"
+            android:background="@color/line"/>
+        <ImageView
+            android:id="@+id/ivStep"
+            android:layout_width="24dp"
+            android:layout_height="26dp"
+            android:layout_marginTop="4dp"
+            android:background="@color/bg"
+            android:importantForAccessibility="no"
+            android:scaleType="center"
+            android:visibility="invisible"/>
+    </FrameLayout>
+    <TextView
+        android:id="@+id/tvStep"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:lineSpacingMultiplier="1.2"
+        android:paddingTop="6dp"
+        android:paddingBottom="10dp"
+        android:textColor="@color/muted"
+        android:textSize="15sp"/>
+</LinearLayout>

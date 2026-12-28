@@ -25,11 +25,10 @@
                 android:importantForAccessibility="no"
                 android:background="@drawable/bg_step_done"
                 android:padding="4dp"/>
-            <ProgressBar
+            <com.lemonai.hub.OrbitDots
                 android:id="@+id/stepBusy0"
                 android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:indeterminateTint="@color/ink"/>
+                android:layout_height="22dp"/>
             <View
                 android:id="@+id/stepWait0"
                 android:layout_width="22dp"
@@ -75,11 +74,10 @@
                 android:importantForAccessibility="no"
                 android:background="@drawable/bg_step_done"
                 android:padding="4dp"/>
-            <ProgressBar
+            <com.lemonai.hub.OrbitDots
                 android:id="@+id/stepBusy1"
                 android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:indeterminateTint="@color/ink"/>
+                android:layout_height="22dp"/>
             <View
                 android:id="@+id/stepWait1"
                 android:layout_width="22dp"
@@ -125,11 +123,10 @@
                 android:importantForAccessibility="no"
                 android:background="@drawable/bg_step_done"
                 android:padding="4dp"/>
-            <ProgressBar
+            <com.lemonai.hub.OrbitDots
                 android:id="@+id/stepBusy2"
                 android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:indeterminateTint="@color/ink"/>
+                android:layout_height="22dp"/>
             <View
                 android:id="@+id/stepWait2"
                 android:layout_width="22dp"

@@ -14,26 +14,37 @@
         android:textSize="13sp"
         android:textColor="@color/muted"
         android:layout_marginBottom="6dp"/>
+    <com.lemonai.hub.ThinkingView
+        android:id="@+id/liveThinking"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"/>
     <LinearLayout
         android:id="@+id/liveBody"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"/>
-    <TextView
-        android:id="@+id/tvLiveActivity"
+    <LinearLayout
+        android:id="@+id/liveTail"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textSize="15sp"
-        android:lineSpacingMultiplier="1.3"
-        android:textColor="@color/muted"
-        android:layout_marginTop="4dp"
-        android:accessibilityLiveRegion="polite"/>
-    <com.lemonai.hub.PulseDots
-        android:id="@+id/liveDots"
-        android:layout_width="40dp"
-        android:layout_height="24dp"
-        android:layout_marginTop="6dp"
-        android:contentDescription="Working"/>
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <com.lemonai.hub.OrbitDots
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginEnd="14dp"
+            android:contentDescription="Working"/>
+        <TextView
+            android:id="@+id/tvLiveNow"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="@color/muted"
+            android:textSize="14sp"/>
+    </LinearLayout>
     <TextView
         android:id="@+id/tvLiveNext"
         android:layout_width="wrap_content"
