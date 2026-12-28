@@ -295,7 +295,7 @@ class MainActivity : AppCompatActivity() {
         voice = VoiceInput(this, voiceListener)
         photoName = savedInstanceState?.getString("photo").orEmpty()
         engines = EngineConfigStore.loadEngines(this)
-        initChatSessions()
+        initChatSessions(savedInstanceState)
         projectScreens = ProjectScreens(this, binding.projectsLayer, projectHost)
         setupInsets()
         setupChatList()
@@ -313,7 +313,6 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             showChatLayer()
             openFrom(intent)
-            catchUp()
             AppUpdater.checkForUpdate(this, mainScope, showNoUpdateToast = false)
         } else {
             binding.etPrompt.setText(savedInstanceState.getString("prompt").orEmpty())
@@ -322,6 +321,7 @@ class MainActivity : AppCompatActivity() {
                 savedInstanceState.getBoolean("projects") -> showProjects(projectScreens.find(savedInstanceState.getString("project").orEmpty()))
                 else -> showChatLayer()
             }
+            catchUp()
         }
     }
 
@@ -330,6 +330,8 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean("settings", binding.settingsLayer.isVisible)
         outState.putBoolean("projects", binding.projectsLayer.root.isVisible)
         outState.putString("photo", photoName)
+        outState.putString("chat", currentSession.id)
+        outState.putString("chatProject", currentSession.projectId)
         outState.putString("project", projectScreens.open?.id)
         outState.putString("prompt", binding.etPrompt.text?.toString().orEmpty())
     }
@@ -2623,7 +2625,8 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun initChatSessions() {
+    /** The app opens with a new chat. Only when Android builds the screen again, the chat on it stays open. */
+    private fun initChatSessions(state: Bundle?) {
         sessions = ChatSessionStore.loadAll(this)
         val texts = sessions.flatMap { s -> s.messages.map { it.text + it.media } }
         mainScope.launch(Dispatchers.IO) {
@@ -2634,8 +2637,11 @@ class MainActivity : AppCompatActivity() {
             listOf("camera", "updates").flatMap { File(cacheDir, it).listFiles().orEmpty().toList() }.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
             withContext(Dispatchers.Main) { tidyStorage() }
         }
-        val open = sessions.firstOrNull { it.mode == settings.mode }
-        currentSession = open ?: freshSession().also { sessions.add(0, it) }
+        val open = state?.getString("chat")?.let { id -> sessions.firstOrNull { it.id == id } }
+        currentSession = open ?: freshSession().also {
+            it.projectId = state?.getString("chatProject").orEmpty()
+            sessions.add(0, it)
+        }
     }
 
     private fun freshSession() =
