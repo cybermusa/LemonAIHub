@@ -1170,6 +1170,11 @@ class MainActivity : AppCompatActivity() {
                 append(plan.joinToString(", ") { engines[it.engine].name }).append(". You are ").append(name).append(".")
                 if (step.part.isNotBlank()) append(" The user gave you this part: \"").append(step.part).append("\".")
                 append(" Do your part now and do all of it. Leave the other parts to the others.")
+                plan.getOrNull(at + 1)?.let { next ->
+                    val other = engines[next.engine].name
+                    append(" Your whole answer goes to $other by itself right after this. So write out in full what $other needs, and do not ask the user to copy or open anything.")
+                }
+                if (at > 0 && !step.checks) append(" Use what the others wrote below. A prompt that was written for you is your task: carry it out now and give the user the result.")
                 if (step.checks && maker >= 0) {
                     append("\nYou look at the work of ${engines[maker].name}. If something in it has to be fixed, start your answer with $NEEDS_FIX and list every fix. ")
                     append("${engines[maker].name} then fixes it and you look again. If all is well, leave that word out and tell the user your result.")

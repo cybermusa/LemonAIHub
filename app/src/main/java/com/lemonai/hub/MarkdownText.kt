@@ -21,7 +21,10 @@ object MarkdownText {
 
     sealed interface Segment
     data class Text(val text: String) : Segment
-    data class Code(val lang: String, val fileName: String?, val body: String) : Segment
+    data class Code(val lang: String, val fileName: String?, val body: String) : Segment {
+        /** A prompt, an email or another text to copy, and no code. */
+        val isWriting get() = lang == WRITING
+    }
     data class Table(val rows: List<List<String>>) : Segment
 
     /** A question with answers to tap. [Choice.query] is what gets sent. */
@@ -43,6 +46,7 @@ object MarkdownText {
     /** A part of the answer that only works on the AI's own page, such as a small app. */
     data object Elsewhere : Segment
 
+    const val WRITING = "writing"
     private val fence = Regex("(?m)^[ \\t]*(`{3,})([\\w+#.-]*)[^\\n]*\\n([\\s\\S]*?)^[ \\t]*\\1[ \\t]*$")
     private val fileHeader =
         Regex("^\\s*(?://|#|--|;|<!--|/\\*+)?\\s*(?:FILE|FILENAME|PATH)\\s*:\\s*(.+?)\\s*(?:-->|\\*/)?\\s*$")
@@ -295,6 +299,7 @@ object MarkdownText {
     }
 
     private fun toCode(lang: String, raw: String): Code {
+        if (lang == WRITING) return Code(lang, null, raw.trim())
         val lines = raw.trimEnd().lines()
         // The header is asked for on the first line, but a shebang or doctype may come before it.
         val at = lines.take(3).indexOfFirst { fileHeader.matches(it) }

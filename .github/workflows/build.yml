@@ -52,6 +52,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Videos from the AIs play in the app, with replay, download and share. Voice input writes the words while you speak, with a moving wave and buttons to discard, stop or send. Long messages scroll inside the box. Pictures, videos and files stay below 300 MB, see Storage in Settings. Every new chat with Muse opens a new chat there, and messages that hang are taken care of."
+          body: "Team work understands the names of the AIs also when voice input spells them differently, and hands the work from one AI to the next. Texts that ChatGPT writes into a box of their own, such as prompts and emails, appear in the chat with a copy button."
           files: release-apk/*.apk
           make_latest: true

@@ -25,7 +25,7 @@ object ZipPackager {
 
     /** Puts every code block of [responseText] into one ZIP. Returns null when there is no code. */
     fun packageResponseToZip(context: Context, responseText: String, title: String): PackagedZip? {
-        val blocks = MarkdownText.parse(responseText).filterIsInstance<MarkdownText.Code>()
+        val blocks = MarkdownText.parse(responseText).filterIsInstance<MarkdownText.Code>().filter { !it.isWriting }
         val extractedFiles = linkedMapOf<String, String>()
         blocks.forEachIndexed { idx, block ->
             if (block.body.isBlank()) return@forEachIndexed

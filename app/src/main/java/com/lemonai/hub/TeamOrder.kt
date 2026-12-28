@@ -21,11 +21,15 @@ object TeamOrder {
     private const val START = "(?<![\\p{L}\\p{M}\\p{N}])"
     private const val END = "(?![\\p{L}\\p{M}\\p{N}])"
 
+    // Speech recognition writes the names in many ways, above all their vowels: জেমেনায়, জিমিনাই, জ্যামিনি.
+    private const val I = "[িীে]"
+    private const val CHAT = "চ(?:্যা|া|ে|্যে)(?:র্)?ট\\s*-?\\s*"
+
     private val names = listOf(
-        EngineConfigStore.IDX_CHATGPT to "chat\\s*-?\\s*gpt|চ্যাট\\s*-?\\s*জি\\s*পি\\s*টি|চ্যাট\\s*জিবিটি|চ্যাট\\s*জিপিডি|জিপিটি|gpt",
-        EngineConfigStore.IDX_GEMINI to "gemini|জেমিনাই|জেমিনি|জেমিনী|জেমেনি|জেমিনায়|জিমিনি|জিমিনাই|জিমিনী|jemini|gemni",
-        EngineConfigStore.IDX_CLAUDE to "claude|ক্লড|ক্লোড|ক্লদ|ক্লডি|klod",
-        EngineConfigStore.IDX_EXTRA to "muse(?:\\s*ai)?|মিউজ(?:\\s*এ\\s*আই)?|মিউস(?:\\s*এ\\s*আই)?|মেটা\\s*এ\\s*আই|meta\\s*ai"
+        EngineConfigStore.IDX_CHATGPT to "chat\\s*-?\\s*g\\s*p\\s*t|$CHAT[জয]$I\\s*[পবফভ]$I\\s*[টডঠদত]$I|$CHAT[জয]$I\\s*[টডত]$I\\s*[পবফ]$I|[জয]${I}পি[টড]$I|gpt",
+        EngineConfigStore.IDX_GEMINI to "[gj][ei]m[eia]?n(?:a?i|y|ie|e)|[জয](?:্যা|[েিীৈ])(?:ই|য়)?ম[েিীাৈ]ন(?:াই|ায়|েই|িই|ি|ী|ে|াি|া|য়|ই)|[জয][েিী]ম[িী]ন",
+        EngineConfigStore.IDX_CLAUDE to "claude|ক্ল[োৌ]?ডি|ক্ল[োৌ]?[ডদ]|klod",
+        EngineConfigStore.IDX_EXTRA to "muse(?:\\s*ai)?|মিউ[জসয]ি?\\s*(?:আ|য়া|া)?ই|মিউজ(?:\\s*এ\\s*আই)?|মিউস(?:\\s*এ\\s*আই)?|মেটা\\s*এ\\s*আই|meta\\s*ai"
     )
 
     // What speech recognition makes of the names. They count only next to a name that is sure.
@@ -53,6 +57,11 @@ object TeamOrder {
     private val maybeBefore = rx("$START(?:with|by|in|on|to|from|then)\\s+$")
     /** "Gemini renames": any verb counts when another AI has a part as well. */
     private val anyVerb = rx("^\\s+(?!(?:is|was|has|vs|this|as|its|us)\\b)[a-z]{2,}s$END")
+    /** "ChatGPT একটা প্রম্পট লিখে নাও": the same, when nothing but the verb tells it. */
+    private val asked = rx(
+        "(?:^\\s*|$START)(?:করো|কর|করে|করুন|লিখো|লেখো|লেখ|লিখে|লিখুন|বানাও|বানিয়ে|দাও|দিও|দেও|নাও|নিও|দেখো|দেখে|বলো|আঁকো|খুঁজো|খোঁজো|" +
+            "koro|kore|likho|lekho|likhe|banao|baniye|dao|dio|nao|dekho|bolo)$END"
+    )
     private val thirdPerson = rx("(?:করবে|লিখবে|দেখবে|বানাবে|বলবে|দিবে|দেবে|করুক|লিখুক|দেখুক|korbe|likhbe|dekhbe|banabe|dibe|debe)$END")
     private val together = rx("^\\s*(?:,|&|\\+|আর|ও|এবং|and|ar|o|ebong|then)\\s*$")
     private val checking = rx(
@@ -80,7 +89,7 @@ object TeamOrder {
             if (m.suffix in ABOUT || aboutIt.containsMatchIn(after) || notWanted.containsMatchIn(before)) return@forEachIndexed
             if (m.suffix.isNotEmpty() && m.suffix !in CASES) return@forEachIndexed
             m.sure = m.suffix.isNotEmpty() || given.containsMatchIn(after) || givenBefore.containsMatchIn(before) || thirdPerson.containsMatchIn(own)
-            m.maybe = maybeBefore.containsMatchIn(before) || anyVerb.containsMatchIn(after)
+            m.maybe = maybeBefore.containsMatchIn(before) || anyVerb.containsMatchIn(after) || asked.containsMatchIn(own)
         }
         // "ChatGPT and Gemini should ..." is about both.
         for (i in list.size - 2 downTo 0) {
@@ -93,7 +102,7 @@ object TeamOrder {
     }
 
     private val ABOUT = listOf("র", "এর", "য়ের", "ের", "s").map(::nfc)
-    private val CASES = listOf("ে", "এ", "তে", "কে", "টা", "টাকে", "ও", "ই", "য়", "te", "ke").map(::nfc)
+    private val CASES = listOf("ে", "এ", "তে", "কে", "টা", "টাকে", "ও", "ই", "য়", "য়ে", "রে", "te", "ke").map(::nfc)
 
     fun read(prompt: String): Order {
         // Names inside code are not instructions.

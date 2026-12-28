@@ -59,6 +59,12 @@ object AccountJs {
             return get('/api/organizations/' + org.uuid + '/' + path, options);
         };
         const clean = t => String(t || '').replace(/\ue200[^\ue201]*\ue201/g, '').replace(/[\ue000-\uf8ff]/g, '').trim();
+        // ChatGPT marks a text in a box of its own like this. The app shows it in a box as well.
+        const boxes = t => t.replace(/^:::writing(\{[^\n]*\})?[ \t]*\n([\s\S]*?)\n:::[ \t]*$/gm, (m, a, b) => {
+            const about = /subject="([^"]*)"/.exec(a || '');
+            const mark = b.includes('```') ? '````' : '```';
+            return mark + 'writing\n' + (about ? 'Subject: ' + about[1] + '\n\n' : '') + b.trim() + '\n' + mark;
+        });
         const joined = list => {
             const out = [];
             for (const m of list) {
@@ -113,7 +119,7 @@ object AccountJs {
                         if (role !== 'user' && role !== 'assistant' && !(role === 'tool' && pictures)) continue;
                         if (role === 'assistant' && m.recipient && m.recipient !== 'all') continue;
                         if (!/^(?:text|multimodal_text)$/.test(m.content.content_type)) continue;
-                        let text = clean(role === 'tool' ? '' : parts.filter(p => typeof p === 'string').join('\n\n'));
+                        let text = boxes(clean(role === 'tool' ? '' : parts.filter(p => typeof p === 'string').join('\n\n')));
                         if (pictures) text = (text + '\n\n*Picture. Open ChatGPT under AI accounts to see it.*').trim();
                         list.unshift({ user: role === 'user', text: text });
                     }

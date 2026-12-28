@@ -248,7 +248,38 @@ object JsOrchestratorEngine {
                 return pictures(n, 40) + choices(list.map(wordsOf));
             }
 
+            // ---- a text that the AI wrote into a box of its own, such as a prompt or an email. Not a field to fill in.
+            const writings = new Map(), written = [];
+            for (const c of root.querySelectorAll('textarea,[role="textbox"],[contenteditable="true"],.ProseMirror')) {
+                if (c.tagName === 'INPUT' || c.closest('pre,code-block,.cm-editor') || written.some(o => o.contains(c)) || !shown(c)) continue;
+                const text = (c.tagName === 'TEXTAREA' ? c.value : c.innerText || '').replace(/\u00a0/g, ' ').trim();
+                if (!text) continue;
+                // Its card has a title and buttons above the text, and not much else.
+                let card = c;
+                for (let e = c.parentElement; e && e !== root && card === c; e = e.parentElement) {
+                    if (Array.from(e.childNodes).filter(k => !k.contains(c)).map(words).join(' ').trim().length > 60) break;
+                    if (Array.from(e.querySelectorAll('button,[role="button"]')).some(b => !c.contains(b))) card = e;
+                }
+                const copies = Array.from(card.querySelectorAll('button,[role="button"]')).some(b => /copy/i.test([b.getAttribute('aria-label'), b.title, b.getAttribute('data-testid'), b.innerText].join(' ')));
+                if (text.length < 80 && !copies && !c.readOnly && c.getAttribute('contenteditable') !== 'false') continue;
+                written.push(c);
+                writings.set(card, c);
+            }
+            function writing(c) {
+                let t = c.tagName === 'TEXTAREA' ? c.value : '';
+                if (!t) {
+                    const texts = document.createTreeWalker(c, 4);
+                    let plain = !c.querySelector('p,li,div,h1,h2,h3');
+                    for (let n = texts.nextNode(); n && !plain; n = texts.nextNode()) plain = /\S[^\S\n]*\n\s*\S/.test(n.data) && /^pre/.test(look(n.parentElement).whiteSpace);
+                    t = plain ? c.innerText : tidy(kids(c, false));
+                }
+                t = t.replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+                const mark = t.includes('```') ? '````' : '```';
+                return '\n\n' + mark + 'writing\n' + t + '\n' + mark + '\n\n';
+            }
+
             const controls = Array.from(root.querySelectorAll(CONTROLS)).filter(c => {
+                if (written.some(w => w.contains(c))) return false;
                 if (c.closest('pre,code-block,.cm-editor')) return false;
                 if (c.closest('li') && c.type === 'checkbox' && c.disabled) return false;
                 if (c.parentElement && c.parentElement.closest('[role="radio"],[role="checkbox"]')) return false;
@@ -304,7 +335,7 @@ object JsOrchestratorEngine {
                     if (answerButton(n)) { submit = wordsOf(n); return; }
                     if (n.tagName === 'BUTTON') return;
                     const inner = n.querySelector(CONTROLS) || buttonsIn(n).length;
-                    if (inner && !names.has(n)) return Array.from(n.childNodes).forEach(scan);
+                    if (inner && (!names.has(n) || mine.some(c => n.contains(c)))) return Array.from(n.childNodes).forEach(scan);
                     const t = walk(n, false).trim();
                     if (!t || t === '---') return;
                     open = null;
@@ -342,6 +373,7 @@ object JsOrchestratorEngine {
                 const tag = n.tagName.toUpperCase();
                 if (/^(SCRIPT|STYLE|MAT-ICON|TEMPLATE|INPUT|TEXTAREA|SELECT)$/.test(tag)) return tag === 'INPUT' && n.type === 'checkbox' ? (n.checked ? '☑ ' : '☐ ') : '';
                 if (n !== root && hidden(n)) return '';
+                if (writings.has(n)) return writing(writings.get(n));
                 if (forms.has(n)) { forms.delete(n); const t = form(n); forms.set(n, true); return t; }
                 if (n.matches('.katex,.katex-display,.math-block,.math-inline,math')) return formula(n);
                 if (n.getAttribute('aria-hidden') === 'true') return tag === 'SVG' ? '' : pictures(n, 100);
@@ -400,10 +432,11 @@ object JsOrchestratorEngine {
                 if (block) return '\n\n' + kids(n, bold) + '\n\n';
                 return kids(n, bold);
             }
+            function tidy(t) { return t.replace(/[ \t]+/g, ' ').replace(/ +\n/g, '\n').replace(/\n +/g, '\n').replace(/(\]\([^)\n]*\)) (?=[,.;:!?।)])/g, '$1').replace(/\n{3,}/g, '\n\n'); }
             const parts = walk(root, false).split(/(^(`{3,})[^\n]*\n[\s\S]*?\n\2$)/m);
             let out = '';
             for (let i = 0; i < parts.length; i += 3) {
-                out += parts[i].replace(/[ \t]+/g, ' ').replace(/ +\n/g, '\n').replace(/\n +/g, '\n').replace(/(\]\([^)\n]*\)) (?=[,.;:!?।)])/g, '$1').replace(/\n{3,}/g, '\n\n');
+                out += tidy(parts[i]);
                 if (parts[i + 1]) out += parts[i + 1];
             }
             return out.replace(/^(\u0001*(?:- |\d+\. )[^\n]*)\n\n(?=\u0001*(?:- |\d+\. ))/gm, '$1\n').trim().replace(/\u0001/g, '    ');
@@ -676,6 +709,8 @@ object JsOrchestratorEngine {
                         '[data-lexical-editor="true"]', 'textarea#chat-input', 'div[contenteditable="true"][role="textbox"]', 'textarea[placeholder]', 'textarea', 'div[contenteditable="true"]']) {
                         for (const e of document.querySelectorAll(sel)) {
                             if (e.closest('nav,aside,[role="dialog"]') || e.disabled || e.readOnly) continue;
+                            // ChatGPT writes some texts into a box of their own, which can be changed as well.
+                            if (e.closest('[data-message-author-role],[data-turn],[data-response-body],[data-chatgpt-assistant-response],.markdown,model-response,.font-claude-response')) continue;
                             if (/search/i.test((e.getAttribute('aria-label') || '') + (e.getAttribute('placeholder') || ''))) continue;
                             all.push(e);
                         }

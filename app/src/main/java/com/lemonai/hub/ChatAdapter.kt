@@ -32,6 +32,7 @@ import com.lemonai.hub.databinding.ItemChoiceBinding
 import com.lemonai.hub.databinding.ItemCodeBlockBinding
 import com.lemonai.hub.databinding.ItemLiveBinding
 import com.lemonai.hub.databinding.ItemProgressBinding
+import com.lemonai.hub.databinding.ItemWritingBinding
 import java.io.File
 
 enum class StepState { WAITING, BUSY, DONE }
@@ -350,7 +351,12 @@ class ChatAdapter(
                         box.addView(row.root)
                     }
                 }
-                is MarkdownText.Code -> {
+                is MarkdownText.Code -> if (segment.isWriting) {
+                    val writing = ItemWritingBinding.inflate(inflater, box, false)
+                    writing.writingText.addView(bodyText(ctx, segment.body, mono))
+                    writing.btnCopyWriting.setOnClickListener { copy(ctx, segment.body) }
+                    box.addView(writing.root)
+                } else {
                     val code = ItemCodeBlockBinding.inflate(inflater, box, false)
                     code.tvCodeName.text = segment.fileName ?: segment.lang.ifBlank { "Code" }
                     val lines = segment.body.lines()
