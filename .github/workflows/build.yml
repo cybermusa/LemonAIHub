@@ -56,6 +56,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "The list of chats in the menu scrolls again, also when only its last chats are behind the search bar."
+          body: "Muse gets every picture you send, not only the last one. Its answer shows up again when your message ends with a short line, together with its buttons. The AI pages behind the chat rest while nobody needs them, so the phone stays cooler."
           files: release-apk/*.apk
           make_latest: true

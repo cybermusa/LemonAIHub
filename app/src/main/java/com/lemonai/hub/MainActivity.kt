@@ -612,6 +612,9 @@ class MainActivity : AppCompatActivity() {
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
         val wv = AwakeWebView(this)
+        val open = { engineLayerOpen && page === front[activeEngine] }
+        wv.isCovered = { !open() }
+        wv.mayRest = { page.run == null && !page.loading && !open() && !(i == EngineConfigStore.IDX_CHATGPT && voiceParts != null) }
         wv.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         )
@@ -2433,9 +2436,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** The end of a message, to find it again on the page. */
-    private fun anchorOf(prompt: String) =
-        prompt.trim().lines().lastOrNull { it.isNotBlank() }?.trim()?.takeLast(35).orEmpty()
+    /** The end of a message, to find it again on the page. The last line alone can be too short for that. */
+    private fun anchorOf(prompt: String) = prompt.trim().takeLast(ANCHOR)
 
     /** [stuck] when the page could not send the message. */
     private data class Reply(val text: String = "", val ask: String = "", val stuck: Boolean = false) {
@@ -2471,7 +2473,7 @@ class MainActivity : AppCompatActivity() {
                 it.text = now.text
                 it.steps = Thoughts.add(it.steps, activity)
                 it.now = activity.lastOrNull().orEmpty()
-                showLive()
+                if (same == 0 || tick % 20 == 0) showLive()
             }
             if (work?.skip == true) {
                 work?.skip = false
@@ -2516,14 +2518,36 @@ class MainActivity : AppCompatActivity() {
     private suspend fun injectLocalFileIntoWebView(engineIdx: Int, file: File, mimeType: String) {
         val wv = web(engineIdx) ?: return
         val id = handOver(wv, file.name, mimeType) { file.inputStream() } ?: return
-        wv.evaluateJavascript(JsOrchestratorEngine.buildCommitFilesJs(listOf(id)), null)
+        commitFiles(engineIdx, wv, listOf(id))
     }
 
     private suspend fun injectFilesIntoWebView(engineIdx: Int, files: List<StagedAttachment>) {
         val wv = web(engineIdx) ?: return
-        val ids = files.mapNotNull { file -> handOver(wv, file.name, file.mimeType) { contentResolver.openInputStream(file.uri) } }
+        val ids = files.mapIndexedNotNull { i, file ->
+            // A page can take two files with one name for the same file.
+            val name = if (files.take(i).none { it.name == file.name }) file.name else "${i + 1}-${file.name}"
+            handOver(wv, name, file.mimeType) { contentResolver.openInputStream(file.uri) }
+        }
         if (ids.size < files.size) addStatus(if (files.size == 1) "The file could not be read, so it was not sent" else "${files.size - ids.size} files could not be read, so they were not sent")
-        if (ids.isNotEmpty()) wv.evaluateJavascript(JsOrchestratorEngine.buildCommitFilesJs(ids), null)
+        if (ids.isNotEmpty()) commitFiles(engineIdx, wv, ids)
+    }
+
+    /** Waits until the page has the files, because a message that is sent earlier goes without them. */
+    private suspend fun commitFiles(engine: Int, wv: WebView, ids: List<String>) {
+        val run = UUID.randomUUID().toString()
+        evalJs(wv, JsOrchestratorEngine.buildCommitFilesJs(ids, oneByOne = engine == EngineConfigStore.IDX_EXTRA, run))
+        var o: JSONObject? = null
+        var nothing = 0
+        withTimeoutOrNull(180_000) {
+            while (nothing < 8) {
+                delay(300)
+                o = evalJson(wv, JsOrchestratorEngine.buildAttachStateJs(run))
+                nothing = if (o == null) nothing + 1 else 0
+                if (o != null && o?.optString("state") != "RUNNING") break
+            }
+        }
+        val got = o?.optInt("got", -1) ?: -1
+        if (got in 1 until ids.size) addStatus("${engines[engine].name} took only $got of ${ids.size} files")
     }
 
     /** Gives the page a file bit by bit and unchanged, so that a long video does not fill the memory. */
@@ -4429,6 +4453,7 @@ class MainActivity : AppCompatActivity() {
         const val MAX_FIXES = 5
         val FILE_NAME_IN_REPORT = Regex("[\\w.@()/-]+\\.\\w{1,10}")
         const val TICK_MS = 450L
+        const val ANCHOR = 120
         /** After these the page is woken up, and later loaded again, when it does not get a message sent. */
         const val NUDGE_TICKS = 25
         const val STUCK_TICKS = 90

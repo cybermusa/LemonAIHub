@@ -679,39 +679,101 @@ object JsOrchestratorEngine {
         """.trimIndent()
     }
 
-    fun buildCommitFilesJs(fileIds: List<String>): String {
+    /**
+     * Gives the files to the page and waits until it has them. The result is in window.__limeAttach.
+     * Some pages keep only the last one of several files, so they get them [oneByOne].
+     */
+    fun buildCommitFilesJs(fileIds: List<String>, oneByOne: Boolean, run: String): String {
         val idsArray = fileIds.joinToString(",") { JSONObject.quote(it) }
+        val runJson = JSONObject.quote(run)
         return """
             (function() {
-                try {
-                    const ids = [$idsArray];
-                    const store = window.__limeFiles || {};
-                    const dt = new DataTransfer();
-                    for (const id of ids) {
-                        const entry = store[id];
-                        if (!entry) continue;
-                        dt.items.add(new File(entry.chunks, entry.name, { type: entry.mime || 'application/octet-stream' }));
-                        delete store[id];
+                const job = window.__limeAttach = { run: $runJson, state: 'RUNNING', got: -1 };
+                const store = window.__limeFiles || {};
+                const files = [];
+                for (const id of [$idsArray]) {
+                    const entry = store[id];
+                    if (!entry) continue;
+                    files.push(new File(entry.chunks, entry.name, { type: entry.mime || 'application/octet-stream' }));
+                    delete store[id];
+                }
+                const sleep = ms => new Promise(r => setTimeout(r, ms));
+                const until = async (test, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) if (test()) return true; return test(); };
+                const seen = e => { const r = e.getBoundingClientRect(); return r.width >= 16 && r.height >= 16 && getComputedStyle(e).visibility !== 'hidden'; };
+                const editor = () => {
+                    const all = Array.from(document.querySelectorAll('#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea div[contenteditable="true"], textarea, div[contenteditable="true"]'));
+                    return all.filter(e => !e.closest('[data-message-author-role],[data-turn],.markdown,model-response')).filter(seen).pop() || all[0] || null;
+                };
+                // The part of the page with the box to write in, where the chosen files are shown.
+                const tray = () => {
+                    let box = editor();
+                    for (let e = box, i = 0; e && e !== document.body && !/^(?:MAIN|BODY)/.test(e.tagName) && i < 9; e = e.parentElement, i++) {
+                        if (e.getBoundingClientRect().height > innerHeight * 0.6) break;
+                        box = e;
                     }
-                    if (dt.files.length === 0) return 'NO_FILES';
-                    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-                    for (const input of inputs) {
+                    return box;
+                };
+                const count = sel => { const box = tray(); return box ? Array.from(box.querySelectorAll(sel)).filter(seen).length : 0; };
+                const pictures = () => count('img,video,canvas,[style*="background-image"]');
+                const crosses = () => count('button[aria-label*="remove" i],button[aria-label*="delete" i],button[aria-label*="close" i],button[aria-label*="clear" i],[role="button"][aria-label*="remove" i]');
+                const hadPictures = pictures(), hadCrosses = crosses();
+                const there = () => Math.max(pictures() - hadPictures, crosses() - hadCrosses, 0);
+                const loading = () => count('[role="progressbar"],progress,[aria-busy="true"],[class*="spinner" i],[class*="animate-spin"]') > 0;
+                const takes = (input, file) => !input.accept || input.accept.split(',').map(a => a.trim().toLowerCase()).some(a => a === '*/*' || a === file.type || (a.endsWith('/*') && file.type.startsWith(a.slice(0, -1))) || (a.startsWith('.') && file.name.toLowerCase().endsWith(a)));
+                const parcel = list => { const dt = new DataTransfer(); list.forEach(f => dt.items.add(f)); return dt; };
+                const chosen = list => {
+                    const worth = i => (list.every(f => takes(i, f)) ? 4 : 0) + (i.multiple || list.length < 2 ? 2 : 0) + (i.hasAttribute('capture') ? 0 : 1);
+                    return Array.from(document.querySelectorAll('input[type="file"]')).sort((a, b) => worth(b) - worth(a));
+                };
+                const give = list => {
+                    const dt = parcel(list);
+                    for (const input of chosen(list)) {
                         try {
                             input.files = dt.files;
                             input.dispatchEvent(new Event('input', { bubbles: true }));
                             input.dispatchEvent(new Event('change', { bubbles: true }));
-                            return 'ATTACHED';
+                            return;
                         } catch (e) {}
                     }
-                    const target = document.querySelector('#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea div[contenteditable="true"], textarea, div[contenteditable="true"]') || document.body;
-                    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-                    return 'DROPPED';
-                } catch (err) {
-                    return 'ERR:' + err.message;
-                }
+                    (editor() || document.body).dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                };
+                const settle = async () => { await sleep(300); await until(() => !loading(), 120000); };
+                (async () => {
+                    const all = files.length, input = chosen(files)[0];
+                    if (all < 2 || !($oneByOne || (input && !input.multiple))) {
+                        if (all) give(files);
+                        await until(() => there() >= all, 4000);
+                        await settle();
+                    } else {
+                        let shows = true;
+                        for (let i = 0; i < all; i++) {
+                            give([files[i]]);
+                            // A page that shows nothing here gets a moment for each file.
+                            const came = await until(() => there() > i, shows ? 5000 : 2500);
+                            if (i === 0) shows = came;
+                            await settle();
+                            await sleep(500);
+                        }
+                        // The page took the place of one file for the next. Pasted ones are added more often.
+                        for (let i = 0; shows && i < all - 1 && there() < all; i++) {
+                            const had = there(), box = editor();
+                            if (!box) break;
+                            box.focus();
+                            box.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: parcel([files[i]]) }));
+                            if (!await until(() => there() > had, 4000)) break;
+                            await settle();
+                        }
+                    }
+                    job.got = there();
+                    job.state = 'DONE';
+                })().catch(e => { job.why = String(e).slice(0, 80); job.state = 'DONE'; });
+                return 'STARTED';
             })();
         """.trimIndent()
     }
+
+    fun buildAttachStateJs(run: String): String =
+        "JSON.stringify((window.__limeAttach || {}).run === ${JSONObject.quote(run)} ? window.__limeAttach : { state: 'LOST' })"
 
     /**
      * Gets the Gemini page ready for a message: the preferred model (for example "Neon"), then
@@ -1285,6 +1347,8 @@ object JsOrchestratorEngine {
                     const buttons = Array.from(card.querySelectorAll('button,[role="button"]')).filter(b => !inRows(b) && seen(b));
                     if (loose && card.querySelector('rich-textarea,#prompt-textarea,.ProseMirror,.ql-editor,[data-lexical-editor]')) break;
                     if (question.length < 2 || (!input && !buttons.length)) continue;
+                    // Buttons in an answer and the usual box to write in, with the whole chat between them.
+                    if (loose && input && card.getBoundingClientRect().height > innerHeight * 0.75) break;
                     if (loose && !input && !buttons.some(b => /submit|skip|dismiss|close/i.test((b.getAttribute('aria-label') || '') + parts(b).join(' ')))) continue;
                     if (!no(rows[0]) && !/[?؟]/.test(question)) break;
                     const name = b => flat((b.getAttribute('aria-label') || '') + ' ' + parts(b).join(' '));
@@ -1316,6 +1380,12 @@ object JsOrchestratorEngine {
                     $ASK_JS
                     const idx = $engineIndex;
                     const anchor = $anchorJson;
+                    // Reading a long page is a lot of work, so an unchanged one is not read again.
+                    const watch = window.__limeWatch = window.__limeWatch || { key: '', left: 0, json: '', dirty: true };
+                    const key = idx + '|' + $seenBefore + '|' + anchor;
+                    if (!watch.eye) (watch.eye = new MutationObserver(() => { watch.dirty = true; })).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+                    if (watch.eye.takeRecords().length) watch.dirty = true;
+                    if (!watch.dirty && watch.key === key && watch.left-- > 0) return watch.json;
                     const outermost = list => list.filter(n => !list.some(o => o !== n && o.contains(n)));
                     const filled = n => (n.innerText || n.textContent || '').trim().length > 0 || n.querySelector('img,canvas,video,iframe');
                     let nodes = [];
@@ -1396,16 +1466,22 @@ object JsOrchestratorEngine {
                     // there from an earlier time, and an answer can repeat them, so the first new one counts.
                     const places = [];
                     if (anchor) {
-                        const wanted = flat(anchor);
-                        const short = wanted.length < 12;
-                        const fits = t => short ? t.startsWith(wanted) && t.length <= wanted.length + 10 : t.includes(wanted);
+                        // Sites change spaces, marks and lists, so only letters and numbers are compared.
+                        const letters = /[\p{L}\p{N}]/u.test(anchor);
+                        const bare = t => (t || '').replace(letters ? /[^\p{L}\p{M}\p{N}]+/gu : /\s+/g, '');
+                        // The last line can be a word or two. Then the lines before it say which message is meant.
+                        // It counts alone as well, because a site can make a paragraph of every line.
+                        const lines = anchor.split('\n').filter(l => bare(l)), plain = lines.map(l => l.replace(/^\s*(?:[-*+•]|\d+[.)])\s+/, ''));
+                        const wanted = Array.from(new Set([lines.join(''), plain.join(''), lines[lines.length - 1], plain[plain.length - 1]].map(t => bare(t).slice(-40)))).filter(t => t);
+                        const fits = t => wanted.some(w => w.length < 12 ? t.startsWith(w) && t.length <= w.length + 10 : t.includes(w));
                         const look = at => {
                             let found = false;
                             for (const c of at.children) {
-                                if (/^(?:SCRIPT|STYLE|NAV|ASIDE|BUTTON|TEXTAREA|SVG)$/i.test(c.tagName) || c === editor || !flat(c.textContent).includes(wanted)) continue;
-                                found = look(c) || found;
+                                if (/^(?:SCRIPT|STYLE|NAV|ASIDE|BUTTON|TEXTAREA|SVG)$/i.test(c.tagName) || c === editor) continue;
+                                const t = bare(c.textContent);
+                                if (wanted.some(w => t.includes(w))) found = look(c) || found;
                             }
-                            if (!found && at !== container && !(editor && (at.contains(editor) || editor.contains(at))) && fits(flat(at.textContent))) { places.push(at); found = true; }
+                            if (!found && at !== container && !(editor && (at.contains(editor) || editor.contains(at))) && fits(bare(at.textContent))) { places.push(at); found = true; }
                             return found;
                         };
                         look(container);
@@ -1516,7 +1592,7 @@ object JsOrchestratorEngine {
                         }
                     }
 
-                    return JSON.stringify({
+                    watch.json = JSON.stringify({
                         count: count,
                         text: latestText,
                         next: next.slice(0, 6),
@@ -1528,6 +1604,13 @@ object JsOrchestratorEngine {
                         after: after,
                         guessed: guessed
                     });
+                    // What this script itself marked on the page is no change. A look at everything now and then
+                    // finds what changes without a trace, such as a button that a style sheet hides.
+                    watch.eye.takeRecords();
+                    watch.dirty = false;
+                    watch.key = key;
+                    watch.left = 7;
+                    return watch.json;
                 } catch (e) {
                     return JSON.stringify({ count: 0, text: '', next: [], asked: 0, activity: [], streaming: false, error: String(e) });
                 }
