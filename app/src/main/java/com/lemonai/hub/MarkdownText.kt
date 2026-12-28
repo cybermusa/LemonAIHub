@@ -52,6 +52,9 @@ object MarkdownText {
     /** An app or a document that the AI made. It opens on the AI's page. */
     data class App(val title: String) : Segment
 
+    /** The browser of the AI's own computer, or a page that it shows there. [url] can be empty or only a name such as "example.com". */
+    data class Browser(val title: String, val url: String) : Segment
+
     /** A file that the AI made. [id] is its number in [Files], or empty when the app does not have it yet. */
     data class Attachment(val name: String, val id: String) : Segment
 
@@ -61,7 +64,9 @@ object MarkdownText {
         Regex("^\\s*(?://|#|--|;|<!--|/\\*+)?\\s*(?:FILE|FILENAME|PATH)\\s*:\\s*(.+?)\\s*(?:-->|\\*/)?\\s*$")
     private val inline = Regex(
         "\\*\\*(.+?)\\*\\*|`([^`\\n]+)`|\\[([^\\[\\]\\n]+)]\\((https?://[^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)|" +
-            "(?<![*\\w])\\*([^*\\s](?:[^*\\n]*[^*\\s])?)\\*(?![*\\w])|~~(.+?)~~"
+            "(?<![*\\w])\\*([^*\\s](?:[^*\\n]*[^*\\s])?)\\*(?![*\\w])|~~(.+?)~~|" +
+            // An address without a name.
+            "(?<![\\w/\"'=]|]\\()(https?://[^\\s<>\"'`*|]*[\\w/=#&%+-])"
     )
     private val keyword = Regex(
         "\\b(?:fun|val|var|class|object|interface|import|package|return|if|else|for|while|when|null|true|false|" +
@@ -84,7 +89,7 @@ object MarkdownText {
     // Gemini's tags. An attribute value may hold any character, even ">".
     private const val ATTRS = "(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?"
     private const val KNOWN = "lmdx|Sequence|Steps|Step|Timeline|TimelineEvent|ElicitationsGroup|Elicitations|Elicitation|" +
-        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeAsk|LimeForm|LimeField|LimeOption|LimeFrame|LimeApp|LimeFile"
+        "FollowUp|Questionnaire|Carousel|Image|TemplateWidget|LimeRow|LimeAsk|LimeForm|LimeField|LimeOption|LimeFrame|LimeApp|LimeFile|LimeBrowser"
     private val attr = Regex("([A-Za-z_][\\w-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
     private val choiceTag = Regex(
         "<(ElicitationsGroup|Elicitations)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)|<FollowUp\\b($ATTRS)(?:/>|>[\\s\\S]*?</FollowUp\\s*>)"
@@ -93,7 +98,7 @@ object MarkdownText {
     private val pictureTag = Regex("<(Image|Carousel|TemplateWidget)\\b$ATTRS(?:/>|>[\\s\\S]*?</\\1\\s*>)")
     private val stepTag = Regex("<(Step|TimelineEvent)\\b($ATTRS)(?:/>|>([\\s\\S]*?)</\\1\\s*>)")
     private val stepsTag = Regex("<(Sequence|Steps|Timeline)\\b$ATTRS>([\\s\\S]*?)</\\1\\s*>")
-    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>|<LimeApp\\b($ATTRS)/>|<LimeFile\\b($ATTRS)/>")
+    private val ownTag = Regex("<LimeRow>\\n([\\s\\S]*?)\\n</LimeRow>|<LimeForm\\b($ATTRS)>([\\s\\S]*?)</LimeForm>|<LimeFrame/>|<LimeAsk\\b($ATTRS)>([\\s\\S]*?)</LimeAsk>|<LimeApp\\b($ATTRS)/>|<LimeFile\\b($ATTRS)/>|<LimeBrowser\\b($ATTRS)/>")
     private val appTag = Regex("<LimeApp\\b($ATTRS)/>")
     /** Older versions wrote the name of an app as a heading over an empty frame. */
     private val namedFrame = Regex("(?m)^#{1,6} ([^\\n]{2,140})\\n+<LimeFrame/>")
@@ -169,6 +174,7 @@ object MarkdownText {
             else if (m.value.startsWith("<LimeAsk")) toAsk(m).let { if (it.options.isNotEmpty() && !answered.containsMatchIn(it.question)) out.add(it) }
             else if (m.value.startsWith("<LimeApp")) out.add(App(attributes(m.groupValues[6])["title"].orEmpty()))
             else if (m.value.startsWith("<LimeFile")) attributes(m.groupValues[7]).let { a -> out.add(Attachment(a["name"].orEmpty(), a["id"].orEmpty())) }
+            else if (m.value.startsWith("<LimeBrowser")) attributes(m.groupValues[8]).let { a -> out.add(Browser(a["title"].orEmpty(), a["url"].orEmpty())) }
             // The empty frame after an app is its preview.
             else if (m.value.startsWith("<LimeFrame")) { if (out.lastOrNull() != Elsewhere && out.lastOrNull() !is App) out.add(Elsewhere) }
             else {
@@ -250,6 +256,7 @@ object MarkdownText {
                 if (m.value.startsWith("<LimeAsk")) toAsk(m).let { q -> "\n\n${q.question}\n${q.options.mapIndexed { i, o -> "${i + 1}. $o" }.joinToString("\n")}" }
                 else if (m.value.startsWith("<LimeApp")) attributes(m.groupValues[6])["title"].orEmpty()
                 else if (m.value.startsWith("<LimeFile")) attributes(m.groupValues[7])["name"].orEmpty()
+                else if (m.value.startsWith("<LimeBrowser")) attributes(m.groupValues[8]).let { a -> listOf(a["title"].orEmpty(), a["url"].orEmpty().takeIf { it.startsWith("http") }.orEmpty()).filter { it.isNotEmpty() }.joinToString(": ") }
                 else if (!m.value.startsWith("<LimeForm")) m.value
                 else toForm(m.groupValues[2], m.groupValues[3]).fields.joinToString("\n\n", "\n\n", "\n\n") { f ->
                     (listOf(f.label) + f.options.map { "- $it" }).filter { it.isNotEmpty() }.joinToString("\n")
@@ -303,7 +310,7 @@ object MarkdownText {
         return (left.joinToString("") { "$it\n\n" } + text + files).trim()
     }
 
-    private val whole = Regex("<LimeRow>[\\s\\S]*?</LimeRow>|<LimeForm\\b[\\s\\S]*?</LimeForm>|<LimeAsk\\b[\\s\\S]*?</LimeAsk>|<Elicitations>[\\s\\S]*?</Elicitations>|<LimeFrame/>|<LimeApp\\b[^\\n]*?/>|<LimeFile\\b[^\\n]*?/>|!?\\[[^\\]\\n]*]\\([^)\\n]*\\)")
+    private val whole = Regex("<LimeRow>[\\s\\S]*?</LimeRow>|<LimeForm\\b[\\s\\S]*?</LimeForm>|<LimeAsk\\b[\\s\\S]*?</LimeAsk>|<Elicitations>[\\s\\S]*?</Elicitations>|<LimeFrame/>|<LimeApp\\b[^\\n]*?/>|<LimeFile\\b[^\\n]*?/>|<LimeBrowser\\b[^\\n]*?/>|!?\\[[^\\]\\n]*]\\([^)\\n]*\\)")
 
     /**
      * The beginning of an answer that is still being written: about [length] characters, but never
@@ -403,6 +410,7 @@ object MarkdownText {
             fun mark(span: Any) = sb.setSpan(span, s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             when {
                 bold.isNotEmpty() -> { addInline(sb, bold, codeBackground, mono); mark(StyleSpan(Typeface.BOLD)) }
+                m.groupValues[7].isNotEmpty() -> { sb.append(m.groupValues[7]); mark(URLSpan(m.groupValues[7])) }
                 label.isNotEmpty() -> { sb.append(label.replace("**", "")); mark(URLSpan(url)) }
                 italic.isNotEmpty() -> { addInline(sb, italic, codeBackground, mono); mark(StyleSpan(Typeface.ITALIC)) }
                 code.isNotEmpty() -> {

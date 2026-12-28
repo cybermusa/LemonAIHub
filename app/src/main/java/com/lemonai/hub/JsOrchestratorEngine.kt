@@ -432,12 +432,43 @@ object JsOrchestratorEngine {
                 return '\n\n' + mark + 'writing\n' + t + '\n' + mark + '\n\n';
             }
 
+            // ---- the browser of the AI's own computer, and the pages it shows there. The card has a button to look at it.
+            const views = new Map();
+            const SEE = /^(?:open|view|watch|show|see)(?: (?:the|its|live|my|muse['’]?s|agent['’]?s))* (?:browser|computer|screen|live view|desktop)(?: live)?$|^watch live$|^(?:take (?:over|control)|control)(?: of)?(?: the)? (?:browser|computer)$|^take (?:over|control)$/i;
+            const ADDRESS = /https?:\/\/[^\s"'<>]+|\blocalhost(?::\d+)?(?:\/\S*)?|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|app|dev|co|site|page|info|me|bd|in|uk)\b(?:\/\S*)?/i;
+            const atMuse = /(?:^|\.)(?:muse|meta)\.ai$/i.test(location.hostname);
+            const linkOf = a => a && /^https?:/.test(a.href || '') ? a.href : '';
+            for (const b of root.querySelectorAll('button,[role="button"],a')) {
+                if (b.closest('pre,code-block,.cm-editor') || !shown(b) || Array.from(views.keys()).some(o => o.contains(b))) continue;
+                const label = (b.getAttribute('aria-label') || '').trim(), said = wordsOf(b);
+                const inText = b.closest('p,li,td,h1,h2,h3,h4');
+                const keep = (e, title, url) => { for (const o of Array.from(views.keys())) if (e.contains(o)) views.delete(o); views.set(e, { title: (/^https?:/.test(url) || title === url ? title.replace(url, '') : title).trim().slice(0, 140), url: url }); };
+                if (SEE.test(said) || SEE.test(label)) {
+                    if (b.tagName === 'A' && inText) continue;
+                    const own = SEE.test(said) ? '' : said;
+                    const rest = n => n === b ? own : Array.from(n.childNodes).map(k => k === b ? own : k.nodeType !== 1 ? words(k) : k.tagName === 'BUTTON' || k.getAttribute('role') === 'button' ? '' : k.querySelector('button,[role="button"]') || k.contains(b) ? rest(k) : words(k)).join(' ').replace(/\s+/g, ' ').trim();
+                    const fits = e => e !== root && rest(e).length <= 140 && !e.querySelector('pre,code-block,table,ul,ol');
+                    let e = b;
+                    while (rest(e).length < 2 && e.parentElement && e.parentElement !== root && fits(e.parentElement)) e = e.parentElement;
+                    const title = rest(e);
+                    // The picture over the name belongs to the card.
+                    while (e.parentElement && e.parentElement !== root && rest(e.parentElement) === title && fits(e.parentElement)) e = e.parentElement;
+                    const address = title.match(ADDRESS);
+                    keep(e, title, linkOf(b.closest('a')) || linkOf(e.querySelector('a')) || (address ? address[0] : ''));
+                } else if (atMuse && !inText && b.tagName === 'A' && linkOf(b) && said && said.length <= 300 && (b.querySelector('img,canvas,video') || Array.from(b.querySelectorAll('div,p,h1,h2,h3,h4')).filter(k => !k.querySelector('div,p,h1,h2,h3,h4') && wordsOf(k)).length > 1)) {
+                    keep(b, (b.innerText || '').trim().split('\n').map(l => l.trim()).find(l => l.length > 2) || said, linkOf(b));
+                } else if (atMuse && b.tagName !== 'A' && !b.closest('a') && said.length <= 200 && ADDRESS.test(said) && !/\.(?:pdf|docx?|xlsx?|pptx?|zip|csv|txt|png|jpe?g|mp[34])\b/i.test(said)) {
+                    keep(b, said, said.match(ADDRESS)[0]);
+                }
+            }
+            const inView = b => Array.from(views.keys()).some(o => o.contains(b));
+
             const files = limeFiles(root);
             // ---- a small app or a document that the AI made. The page shows a card with its name and a button to open it.
             const apps = new Map();
             for (const b of root.querySelectorAll('button,[role="button"],a')) {
                 if (Array.from(files.keys()).some(f => f.contains(b) && !/^(?:open|view|preview)/i.test(wordsOf(b)))) continue;
-                if (b.closest('pre,code-block,.cm-editor') || (b.tagName === 'A' && b.closest('p,li,td')) || !shown(b)) continue;
+                if (inView(b) || b.closest('pre,code-block,.cm-editor') || (b.tagName === 'A' && b.closest('p,li,td')) || !shown(b)) continue;
                 const label = (b.getAttribute('aria-label') || '').trim(), said = wordsOf(b);
                 const whole = /\b(?:artifact|canvas|immersive)\b|^preview contents$/i.test(label) && said.length > 2 && said.length <= 160 && !/^(?:open|view|preview|close)\b.{0,12}$/i.test(said);
                 if (whole) { apps.set(b, (b.innerText || '').trim().split('\n').map(l => l.trim()).find(l => l.length > 2) || said); continue; }
@@ -548,6 +579,7 @@ object JsOrchestratorEngine {
                 if (/^(SCRIPT|STYLE|MAT-ICON|TEMPLATE|INPUT|TEXTAREA|SELECT)$/.test(tag)) return tag === 'INPUT' && n.type === 'checkbox' ? (n.checked ? '☑ ' : '☐ ') : '';
                 if (n !== root && (hidden(n) || icon(n))) return '';
                 if (writings.has(n)) return writing(writings.get(n));
+                if (views.has(n)) { const v = views.get(n); return pictures(n, 80) + '\n\n<LimeBrowser title="' + esc(v.title) + '" url="' + esc(v.url) + '"/>\n\n'; }
                 if (files.has(n)) return '\n\n<LimeFile name="' + esc(files.get(n).name) + '"/>\n\n';
                 if (apps.has(n)) return '\n\n<LimeApp title="' + esc(apps.get(n)) + '"/>\n\n';
                 if (forms.has(n)) { forms.delete(n); const t = form(n); forms.set(n, true); return t; }
@@ -558,6 +590,7 @@ object JsOrchestratorEngine {
                 if (tag === 'VIDEO') return filmIn(n);
                 if (/^(IFRAME|AUDIO|OBJECT|EMBED)$/.test(tag)) {
                     const r = n.getBoundingClientRect();
+                    if (atMuse && tag === 'IFRAME' && /^https:/.test(n.src || '') && r.width >= 100 && r.height >= 60) return '\n\n<LimeBrowser title="' + esc(n.title || '') + '" url="' + esc(n.src) + '"/>\n\n';
                     return tag === 'AUDIO' || (r.width >= 100 && r.height >= 60) ? '\n\n<LimeFrame/>\n\n' : '';
                 }
                 if (tag === 'BUTTON' || n.getAttribute('role') === 'button') return pictures(n, 40);
@@ -846,6 +879,70 @@ object JsOrchestratorEngine {
             })();
         """.trimIndent()
     }
+
+    /**
+     * Presses the button that shows the browser of the AI's own computer. "state" is OK, NONE, or
+     * URL when it is a page of its own. Later the page may still set `__limeWindow`.
+     */
+    fun buildSeeBrowserJs(title: String, url: String): String {
+        val titleJson = JSONObject.quote(title)
+        val urlJson = JSONObject.quote(url)
+        return """
+            (function() {
+                // The page before it still stands for a moment when another one loads.
+                if (window.__limeOld) return JSON.stringify({ state: 'NONE' });
+                const title = $titleJson, address = $urlJson;
+                const flat = t => (t || '').replace(/\s+/g, ' ').trim();
+                const seen = e => { const r = e.getBoundingClientRect(); return r.width > 8 && r.height > 8 && getComputedStyle(e).visibility !== 'hidden'; };
+                const SEE = /^(?:open|view|watch|show|see)(?: (?:the|its|live|my|muse['’]?s|agent['’]?s))* (?:browser|computer|screen|live view|desktop)(?: live)?$|^watch live$|^(?:take (?:over|control)|control)(?: of)?(?: the)? (?:browser|computer)$|^take (?:over|control)$/i;
+                const said = b => [flat(b.innerText), flat(b.getAttribute('aria-label'))];
+                const all = Array.from(document.querySelectorAll('button,[role="button"],a')).filter(b => seen(b) && !b.closest('nav,aside,header,pre,code-block'));
+                const near = b => { for (let e = b, i = 0; e && i < 7; e = e.parentElement, i++) { const t = flat(e.textContent); if (title && t.includes(title)) return i; if (t.length > 400) break; } return -1; };
+                // To watch comes before to take over. The newest one wins.
+                const rank = b => said(b).some(t => /^(?:take|control)/i.test(t)) ? 1 : 0;
+                let list = all.filter(b => said(b).some(t => SEE.test(t)));
+                if (title && list.some(b => near(b) >= 0)) list = list.filter(b => near(b) >= 0);
+                let best = list.reverse().sort((a, b) => rank(a) - rank(b))[0];
+                if (!best && address) best = all.filter(b => b.href === address || said(b).some(t => t.includes(address.replace(/^https?:\/\//, '')))).pop();
+                if (!best) return JSON.stringify({ state: 'NONE' });
+                const link = best.closest('a');
+                if (link && /^https?:/.test(link.href) && !/#$/.test(link.getAttribute('href'))) return JSON.stringify({ state: 'URL', url: link.href });
+                // A second window would take the place of the chat. The app opens it by itself.
+                if (!window.__limeOpen) {
+                    window.__limeOpen = window.open;
+                    setTimeout(() => { window.open = window.__limeOpen; window.__limeOpen = null; }, 5000);
+                }
+                window.__limeWindow = '';
+                const note = u => { try { const a = new URL(String(u || ''), location.href).href; if (/^https?:/.test(a)) window.__limeWindow = a; } catch (e) {} };
+                window.open = u => {
+                    if (u) note(u);
+                    const place = { assign: note, replace: note, get href() { return window.__limeWindow; }, set href(v) { note(v); } };
+                    return { closed: false, focus() {}, blur() {}, close() {}, postMessage() {}, get location() { return place; }, set location(v) { note(v); } };
+                };
+                best.scrollIntoView({ block: 'center' });
+                best.click();
+                return JSON.stringify({ state: window.__limeWindow ? 'URL' : 'OK', url: window.__limeWindow });
+            })();
+        """.trimIndent()
+    }
+
+    /** Closes the window with the browser again, so that the page shows its chat. */
+    const val LEAVE_BROWSER_JS = """
+            (function() {
+                const seen = e => { const r = e.getBoundingClientRect(); return r.width > 8 && r.height > 8 && getComputedStyle(e).visibility !== 'hidden'; };
+                const flat = t => (t || '').replace(/\s+/g, ' ').trim();
+                const CLOSE = /^(?:close|back|go back|minimi[sz]e|exit|done|hide|collapse)(?: (?:the )?(?:browser|computer|viewer|window|dialog|panel|preview|view|full ?screen))?$/i;
+                const isClose = b => CLOSE.test(flat(b.getAttribute('aria-label'))) || CLOSE.test(flat(b.innerText));
+                const buttons = e => Array.from(e.querySelectorAll('button,[role="button"]')).filter(seen);
+                const open = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')).filter(seen).reverse();
+                // Without a dialog, the window is what has the buttons to steer the browser.
+                const steer = buttons(document).find(b => /^(?:take (?:over|control)|stop the task|return control|give back|release)\b/i.test(flat(b.innerText) || flat(b.getAttribute('aria-label'))));
+                for (let e = steer && steer.parentElement; e && e !== document.body && !e.contains(document.querySelector('textarea,[contenteditable="true"]')); e = e.parentElement) open.push(e);
+                for (const e of open) { const b = buttons(e).find(isClose); if (b) { b.click(); return 'OK'; } }
+                if (open.length) (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                return 'NONE';
+            })();
+    """
 
     /** Presses the button that opens the app or document [title] on its page. "state" is OK or NONE. */
     fun buildOpenAppJs(title: String): String {
@@ -1260,7 +1357,7 @@ object JsOrchestratorEngine {
                         let at = question;
                         for (; at && at !== container && !latestText; at = at.parentElement) {
                             const rest = [];
-                            for (let e = at.nextElementSibling; e; e = e.nextElementSibling) if (!(editor && (e.contains(editor) || editor.contains(e))) && !(card && e.contains(card.card))) rest.push(e);
+                            for (let e = at.nextElementSibling; e; e = e.nextElementSibling) if (!(editor && (e.contains(editor) || editor.contains(e))) && !(card && e.contains(card.card)) && !e.matches('[role="dialog"],[aria-modal="true"],dialog')) rest.push(e);
                             latestText = rest.map(e => real(toMarkdown(e))).filter(t => t).join('\n\n');
                         }
                         latestText = latestText.replace(/^(?:ChatGPT|Claude|Muse) said:\s*/i, '').replace(/\s*(?:ChatGPT|Claude|Muse) (?:is AI and )?can make mistakes[^\n]*$/i, '').trim();
@@ -1304,13 +1401,20 @@ object JsOrchestratorEngine {
                     const geminiTurns = document.querySelectorAll('[data-test-id="model-response"][data-turn-status]');
                     const geminiBusy = geminiTurns.length > 0 && geminiTurns[geminiTurns.length - 1].getAttribute('data-turn-status') !== 'settled';
 
-                    const streaming = stopBtn || marked || geminiBusy;
+                    // While there is only its browser to see, the AI still works in it.
+                    const VIEW = /<LimeBrowser title="([^"\n]*)" url="[^"\n]*"\/>/g;
+                    const views = guessed ? Array.from(latestText.matchAll(VIEW)).filter(v => !/^(?:https?:|$)/.test(v[1])).map(v => v[1]) : [];
+                    const watching = guessed && idx === 3 && /<LimeBrowser /.test(latestText) && !latestText.replace(VIEW, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim() && !/\b(?:done|finished|completed|ended|stopped)\b/i.test(views.join(' '));
+                    const steered = idx === 3 && Array.from(document.querySelectorAll('button,[role="button"]')).some(b => /^stop the task$/i.test(flat(b.innerText)) && b.getBoundingClientRect().width > 0);
+
+                    const streaming = stopBtn || marked || geminiBusy || watching || steered;
 
                     // What the page says while it works: "Thinking", file names, "Creating image" and so on.
                     const activity = [];
                     if (question && guessed) {
                         // The first words are often only "Thinking".
-                        if (streaming && latestText.length < 60 && !latestText.includes('\n')) { activity.push(latestText.replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim()); latestText = ''; }
+                        if (watching) activity.push(flat(views[views.length - 1] || 'Working in its browser').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+                        else if (streaming && latestText.length < 60 && !latestText.includes('\n') && !latestText.includes('<Lime')) { activity.push(latestText.replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim()); latestText = ''; }
                     } else if (idx !== 3) {
                         const mine = spoke;
                         const start = mine && !(question && (mine.contains(question) || mine.compareDocumentPosition(question) & 4)) ? mine : question;

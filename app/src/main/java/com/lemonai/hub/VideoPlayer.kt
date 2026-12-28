@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Dialog
 import android.media.MediaPlayer
 import android.widget.SeekBar
-import androidx.core.view.isVisible
 import com.lemonai.hub.databinding.DialogVideoBinding
 import java.io.File
 
@@ -27,6 +26,8 @@ class VideoPlayer(
         }
     }
 
+    private var controls = true
+
     init {
         v.video.contentDescription = name.ifEmpty { "Video" }
         v.btnCloseVideo.setOnClickListener { dialog.dismiss() }
@@ -44,7 +45,7 @@ class VideoPlayer(
         }
         v.btnMute.setOnClickListener { mute(!muted) }
         v.btnPlay.setOnClickListener { if (v.video.isPlaying) pause() else play() }
-        v.root.setOnClickListener { showControls(!v.controls.isVisible) }
+        v.root.setOnClickListener { showControls(!controls) }
         v.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
@@ -125,7 +126,8 @@ class VideoPlayer(
     }
 
     private fun showControls(on: Boolean) {
-        v.controls.isVisible = on
+        controls = on
+        VideoCard.fade(v.controls, on)
         showButton()
         if (on) hideSoon()
     }

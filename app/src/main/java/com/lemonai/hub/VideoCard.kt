@@ -6,17 +6,28 @@ import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.SeekBar
+import androidx.core.content.ContextCompat
+import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import com.lemonai.hub.databinding.ViewVideoBinding
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /** A video that plays inside the chat, with all of its buttons. */
 @SuppressLint("ViewConstructor")
@@ -40,6 +51,12 @@ class VideoCard(context: Context, val id: String, private val name: String, priv
     private var ended = false
     private var dragging = false
     private var startAt = 0
+    private var length = 0
+    private var controls = true
+    /** A narrow card only has room for one time. */
+    private var narrow = false
+    /** In a flat card the big button moves up, away from the line of the time. */
+    private var lift = 0f
     var muted = false
         private set
     val isPlaying: Boolean get() = ready && player?.isPlaying == true
@@ -55,13 +72,13 @@ class VideoCard(context: Context, val id: String, private val name: String, priv
     private val sound = SoundFocus(context) { pause() }
 
     init {
-        setBackgroundResource(R.drawable.bg_picture)
+        setBackgroundResource(R.drawable.bg_video)
+        foreground = ContextCompat.getDrawable(context, R.drawable.video_edge)
         clipToOutline = true
         contentDescription = name.ifEmpty { "Video" }
         v.film.surfaceTextureListener = this
-        setOnClickListener { if (isPlaying) showControls(!v.bar.isVisible) else toggle() }
+        setOnClickListener { if (isPlaying) showControls(!controls) else toggle() }
         v.btnBigPlay.setOnClickListener { toggle() }
-        v.btnPlayHere.setOnClickListener { toggle() }
         v.btnStopHere.setOnClickListener { stop() }
         v.btnMuteHere.setOnClickListener { mute(!muted) }
         v.btnSaveHere.setOnClickListener { host.saveVideo(id) }
@@ -89,16 +106,42 @@ class VideoCard(context: Context, val id: String, private val name: String, priv
                 hideSoon()
             }
         })
-        v.seekHere.isEnabled = false
         showButtons()
+        showTime(0)
+        readLength()
     }
 
     /** Shows the still in exactly the size of the card. */
     fun still(width: Int, height: Int) {
         Pictures.show(v.still, id, width, height)
-        // In a flat card the big button moves up, away from the line of the time.
-        val density = resources.displayMetrics.density
-        v.btnBigPlay.translationY = -((230 * density - height) / 2.5f).coerceIn(0f, 34 * density)
+        narrow = width < 300 * resources.displayMetrics.density
+        lift = ((LOW - height / resources.displayMetrics.density / 2) * resources.displayMetrics.density).coerceAtLeast(0f)
+        v.btnBigPlay.translationY = if (player != null) -lift else 0f
+    }
+
+    /** The still says how long the video is, before anybody plays it. */
+    private fun readLength() {
+        val file = Videos.file(context, id) ?: return
+        lengths[id]?.let { return showLength(it) }
+        reader.execute {
+            val ms = try {
+                MediaMetadataRetriever().run {
+                    setDataSource(file.path)
+                    val value = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+                    release()
+                    value
+                }
+            } catch (_: Exception) {
+                0
+            }
+            lengths[id] = ms
+            main.post { showLength(ms) }
+        }
+    }
+
+    private fun showLength(ms: Int) {
+        length = ms
+        if (!ready) showTime(0)
     }
 
     private fun toggle() {
@@ -117,7 +160,6 @@ class VideoCard(context: Context, val id: String, private val name: String, priv
         p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
         p.setOnPreparedListener {
             ready = true
-            v.seekHere.isEnabled = true
             v.seekHere.max = p.duration.coerceAtLeast(1)
             mute(muted)
             fitFilm(p.videoWidth, p.videoHeight)
@@ -185,7 +227,6 @@ class VideoCard(context: Context, val id: String, private val name: String, priv
         sound.leave()
         v.still.isVisible = true
         v.film.isVisible = false
-        v.seekHere.isEnabled = false
         showTime(0)
         showControls(true)
     }
@@ -211,27 +252,35 @@ class VideoCard(context: Context, val id: String, private val name: String, priv
     }
 
     private fun showControls(on: Boolean) {
-        v.bar.isVisible = on
+        controls = on
+        fade(v.bar, on)
+        fade(v.btnBigPlay, on)
         showButtons()
         if (on) hideSoon()
     }
 
     private fun showButtons() {
-        val sign = if (ended) R.drawable.ic_replay else if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
-        val says = if (ended) "Play again" else if (isPlaying) "Pause" else "Play"
-        v.btnPlayHere.setImageResource(sign)
-        v.btnPlayHere.contentDescription = says
-        v.btnBigPlay.setImageResource(sign)
-        v.btnBigPlay.isVisible = !isPlaying
+        v.btnBigPlay.setImageResource(if (ended) R.drawable.ic_replay else if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        v.btnBigPlay.contentDescription = if (ended) "Play again" else if (isPlaying) "Pause" else "Play"
         v.btnMuteHere.setImageResource(if (muted) R.drawable.ic_muted else R.drawable.ic_sound)
         v.btnMuteHere.contentDescription = if (muted) "Unmute" else "Mute"
-        v.btnStopHere.isEnabled = player != null
-        v.btnStopHere.alpha = if (player != null) 1f else 0.5f
+        // The still stays calm. The line and its buttons come with the film.
+        val open = player != null
+        v.seekHere.isVisible = open
+        v.btnStopHere.isVisible = open
+        v.btnMuteHere.isVisible = open
+        v.btnBigPlay.animate().translationY(if (open) -lift else 0f).setDuration(FADE).start()
     }
 
     private fun showTime(ms: Int) {
         v.seekHere.progress = ms
-        v.tvTimeHere.text = if (ready) "${clock(ms)} / ${clock(v.seekHere.max)}" else ""
+        v.tvTimeHere.text = when {
+            ready && narrow -> clock(ms)
+            ready -> SpannableStringBuilder(clock(ms)).append("  ${clock(v.seekHere.max)}", ForegroundColorSpan(0xB3FFFFFF.toInt()), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            length > 0 -> clock(length)
+            else -> ""
+        }
+        v.tvTimeHere.isVisible = v.tvTimeHere.text.isNotEmpty()
     }
 
     /** The whole video, also when the card has another shape. */
@@ -266,6 +315,20 @@ class VideoCard(context: Context, val id: String, private val name: String, priv
     }
 
     companion object {
+        private const val FADE = 180L
+        /** Half of the big button and the bar under it, in dp. */
+        private const val LOW = 118
+        private val lengths = ConcurrentHashMap<String, Int>()
+        private val reader = Executors.newSingleThreadExecutor()
+        private val main = Handler(Looper.getMainLooper())
+
+        /** Shows or hides [view] softly. */
+        fun fade(view: View, on: Boolean) {
+            view.animate().cancel()
+            if (on) view.isVisible = true
+            view.animate().alpha(if (on) 1f else 0f).setDuration(FADE).withEndAction { if (!on) view.isInvisible = true }.start()
+        }
+
         fun clock(ms: Int) = String.format(Locale.US, "%d:%02d", ms / 60_000, ms / 1000 % 60)
     }
 }

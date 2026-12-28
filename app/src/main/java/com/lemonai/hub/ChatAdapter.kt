@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
+import android.text.Spannable
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
 import android.text.style.URLSpan
@@ -28,6 +29,7 @@ import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.RecyclerView
 import com.lemonai.hub.databinding.ItemAppBinding
+import com.lemonai.hub.databinding.ItemBrowserBinding
 import com.lemonai.hub.databinding.ItemChatMessageBinding
 import com.lemonai.hub.databinding.ItemChoiceBinding
 import com.lemonai.hub.databinding.ItemCodeBlockBinding
@@ -63,6 +65,8 @@ class ChatAdapter(
     private val onPicture: (String, String) -> Unit,
     private val onOpenSite: (Int) -> Unit,
     private val onOpenApp: (Int, String) -> Unit,
+    private val onBrowser: (Int, MarkdownText.Browser) -> Unit,
+    private val onLink: (Int, String) -> Unit,
     private val onOpenCode: (MarkdownText.Code, List<MarkdownText.Code>) -> Unit,
     private val onFile: (MarkdownText.Attachment, Int, Boolean) -> Unit,
     private val onLiveDrawn: () -> Unit,
@@ -407,6 +411,17 @@ class ChatAdapter(
                     card.btnOpenApp.setOnClickListener { onOpenApp(msg.engine, segment.title) }
                     box.addView(card.root)
                 }
+                is MarkdownText.Browser -> if (msg.engine >= 0) {
+                    val card = ItemBrowserBinding.inflate(inflater, box, false)
+                    val place = segment.url.removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/')
+                    val name = segment.title.ifEmpty { "${EngineConfigStore.defaults[msg.engine].name}'s browser" }
+                    card.tvBrowserName.text = name
+                    card.tvBrowserPlace.text = place
+                    card.tvBrowserPlace.isVisible = place.isNotEmpty() && place !in name
+                    card.root.setOnClickListener { onBrowser(msg.engine, segment) }
+                    card.btnOpenBrowser.setOnClickListener { onBrowser(msg.engine, segment) }
+                    box.addView(card.root)
+                }
                 is MarkdownText.Attachment -> {
                     val card = ItemFileBinding.inflate(inflater, box, false)
                     val file = Files.file(ctx, segment.id)
@@ -739,8 +754,30 @@ class ChatAdapter(
 
     private fun dp(ctx: Context, value: Int) = (value * ctx.resources.displayMetrics.density).toInt()
 
+    /** The app decides where a link opens. That depends on the AI that wrote it. */
+    private fun withLinks(source: CharSequence): CharSequence {
+        val text = source as? Spannable ?: return source
+        for (span in text.getSpans(0, text.length, URLSpan::class.java)) {
+            val from = text.getSpanStart(span)
+            val to = text.getSpanEnd(span)
+            text.removeSpan(span)
+            text.setSpan(object : URLSpan(span.url) {
+                override fun onClick(widget: View) = onLink(engineOf(widget), url)
+            }, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return text
+    }
+
+    /** The AI whose answer [view] belongs to, or -1. */
+    private fun engineOf(view: View): Int {
+        var list = view.parent
+        while (list != null && list !is RecyclerView) list = list.parent
+        val at = (list as? RecyclerView)?.findContainingViewHolder(view)?.bindingAdapterPosition ?: return -1
+        return items.getOrNull(at)?.engine ?: live?.engine ?: -1
+    }
+
     private fun bodyText(ctx: Context, source: String, mono: Typeface) = TextView(ctx).apply {
-        text = MarkdownText.style(source, ContextCompat.getColor(ctx, R.color.surface), mono, dp(ctx, 18))
+        text = withLinks(MarkdownText.style(source, ContextCompat.getColor(ctx, R.color.surface), mono, dp(ctx, 18)))
         textSize = 16f
         setLineSpacing(0f, 1.25f)
         setTextColor(ContextCompat.getColor(ctx, R.color.ink))

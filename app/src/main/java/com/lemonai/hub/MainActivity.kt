@@ -171,6 +171,8 @@ class MainActivity : AppCompatActivity() {
         var used = false
         /** It shows something else than a chat, such as the connectors. */
         var detour = false
+        /** The address of the chat while the user looks at the browser of the AI on this page. */
+        var viewFrom: String? = null
         var hasFiles = false
         /** The app is getting a picture there, and [grabbed] is what the page wanted to download. */
         var grabbing = false
@@ -394,6 +396,7 @@ class MainActivity : AppCompatActivity() {
         mainScope.cancel()
         chatAdapter.stopVideo()
         preview?.close()
+        webScreen?.close()
         TaskService.stop(this)
         pages.forEach { it.web?.destroy() }
         super.onDestroy()
@@ -449,7 +452,11 @@ class MainActivity : AppCompatActivity() {
         binding.chatLayer.bringToFront()
         binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
         renderGreeting()
-        if (leftEngines) for (i in 0 until ENGINE_COUNT) front[i]?.let { if (it.detour && it.run == null) load(it, pageOf(i)) else checkEngine(i, 0) }
+        if (leftEngines) for (i in 0 until ENGINE_COUNT) front[i]?.let {
+            if (it.viewFrom != null && it.run != null) leaveBrowser(it)
+            else if ((it.detour || it.viewFrom != null) && it.run == null) load(it, pageOf(i))
+            else checkEngine(i, 0)
+        }
     }
 
     /** Shows the page of an AI, or with [app] only the app of that name which the AI made there. */
@@ -640,6 +647,7 @@ class MainActivity : AppCompatActivity() {
         page.loading = true
         page.used = false
         page.detour = false
+        page.viewFrom = null
         val chat = page.run?.session ?: thisChat
         if (i == EngineConfigStore.IDX_EXTRA) page.museShows = if (museHas(chat)) chat.id else ""
         wv.loadUrl(pageOf(i, chat).substringBefore('#'))
@@ -657,6 +665,7 @@ class MainActivity : AppCompatActivity() {
         page.loading = true
         page.used = false
         page.detour = false
+        page.viewFrom = null
         page.hasFiles = false
         if (page.engine == EngineConfigStore.IDX_EXTRA) page.museShows = ""
         if (page === front[page.engine]) setEngineState(page.engine, EngineState.LOADING)
@@ -2562,6 +2571,8 @@ class MainActivity : AppCompatActivity() {
             onPicture = ::showPicture,
             onOpenSite = { showEngineLayer(it) },
             onOpenApp = ::openApp,
+            onBrowser = ::openBrowser,
+            onLink = ::openLink,
             onOpenCode = { code, others -> openCode(code, others, Preview.nameOf(code)) },
             onFile = ::useFile,
             onLiveDrawn = { if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() } },
@@ -2686,6 +2697,88 @@ class MainActivity : AppCompatActivity() {
             if (currentSession !== session || isRunning) return@launch
             if (loaded.size > mine.size) takeOver(session, mine, loaded)
             showOpenQuestion(engine, session)
+        }
+    }
+
+    /** Shows what the AI does on its own computer. This also works while it is still busy there. */
+    private fun openBrowser(engine: Int, view: MarkdownText.Browser) {
+        val page = frontPage(engine)
+        val address = view.url.takeIf { it.startsWith("https://") || it.startsWith("http://") }.orEmpty()
+        val name = view.title.ifEmpty { "${engines[engine].name}'s browser" }
+        showChatOn(page)
+        showEngineLayer(engine, name)
+        val session = currentSession
+        fun here() = currentSession === session && appOpen && activeEngine == engine && front[engine] === page
+        fun instead(url: String) {
+            showChatLayer()
+            openPage(url, view.title)
+        }
+        mainScope.launch {
+            // An address that the page has no button for opens by itself.
+            for (tick in 0 until if (address.isEmpty()) 45 else 20) {
+                val wv = page.web
+                if (!here()) return@launch
+                val o = if (wv == null) null else evalJson(wv, JsOrchestratorEngine.buildSeeBrowserJs(view.title, address))
+                when (o?.optString("state")) {
+                    "URL" -> return@launch instead(o.optString("url"))
+                    "OK" -> {
+                        page.viewFrom = wv?.url.orEmpty()
+                        repeat(6) {
+                            delay(700)
+                            if (!here() || page.web !== wv) return@launch
+                            val url = evalJson(wv!!, "JSON.stringify({ url: window.__limeWindow || '' })")?.optString("url").orEmpty()
+                            if (url.startsWith("http")) return@launch instead(url)
+                        }
+                        return@launch
+                    }
+                }
+                delay(700)
+            }
+            if (!here()) return@launch
+            if (address.isNotEmpty()) instead(address) else toast("Look for it on this page and tap Open browser")
+        }
+    }
+
+    /** The page shows its chat again. The AI goes on with its work. */
+    private fun leaveBrowser(page: Page) {
+        val from = page.viewFrom ?: return
+        val wv = page.web ?: return
+        page.viewFrom = null
+        if (placeOf(wv.url.orEmpty()) != placeOf(from) && wv.canGoBack()) wv.goBack()
+        else wv.evaluateJavascript(JsOrchestratorEngine.LEAVE_BROWSER_JS, null)
+    }
+
+    /** A link in an answer. Pages of the AI itself need its login, which only this app has. */
+    private fun openLink(engine: Int, url: String) {
+        val own = engines.getOrNull(engine)?.let { hostOf(it.url) }.orEmpty()
+        val to = hostOf(url)
+        if (engine == EngineConfigStore.IDX_EXTRA || (own.isNotEmpty() && (to == own || to.endsWith(".$own")))) return openPage(url, "")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            toast("No app can open this link")
+        }
+    }
+
+    private var webScreen: WebScreen? = null
+
+    private fun openPage(url: String, title: String) {
+        webScreen?.close()
+        chatAdapter.pauseVideo()
+        webScreen = WebScreen(this, url, title, !shownInNightMode, USER_AGENT, webHost)
+    }
+
+    private val webHost = object : WebScreen.Host {
+        override fun watch(web: AwakeWebView, wanted: () -> Boolean) = watchFiles(web, wanted)
+
+        override fun download(web: WebView, url: String, userAgent: String, disposition: String?, mimeType: String?) =
+            if (url.startsWith("blob:") || url.startsWith("data:")) fetchInPage(web, url) else downloadFromPage(url, userAgent, disposition, mimeType)
+
+        override fun pickFiles(callback: ValueCallback<Array<Uri>>) = previewHost.pickFiles(callback)
+        override fun say(text: String) = toast(text)
+
+        override fun closed() {
+            webScreen = null
         }
     }
 
