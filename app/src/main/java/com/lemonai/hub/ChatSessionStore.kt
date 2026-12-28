@@ -81,7 +81,8 @@ object ChatSessionStore {
                             details = m.optString("details", ""),
                             engine = m.optInt("engine", -1),
                             steps = (m.optJSONArray("steps") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) } },
-                            heading = m.optString("heading", "")
+                            heading = m.optString("heading", ""),
+                            media = m.optString("media", "")
                         )
                     )
                 }
@@ -158,6 +159,7 @@ object ChatSessionStore {
                     mo.put("engine", m.engine)
                     if (m.steps.isNotEmpty()) mo.put("steps", JSONArray(m.steps))
                     if (m.heading.isNotEmpty()) mo.put("heading", m.heading)
+                    if (m.media.isNotEmpty()) mo.put("media", m.media)
                     msgArr.put(mo)
                 }
                 obj.put("messages", msgArr)

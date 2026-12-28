@@ -7,12 +7,12 @@ import android.widget.SeekBar
 import androidx.core.view.isVisible
 import com.lemonai.hub.databinding.DialogVideoBinding
 import java.io.File
-import java.util.Locale
 
 /** Plays a video over the whole screen. It is on the phone already, so it never has to wait. */
 class VideoPlayer(
     activity: Activity, file: File, name: String,
-    onSave: () -> Unit, onShare: () -> Unit, private val onProblem: () -> Unit
+    private val startAt: Int, private var muted: Boolean, private val onSave: () -> Unit, private val onShare: () -> Unit,
+    private val onProblem: () -> Unit, private val onClose: (Int, Boolean) -> Unit
 ) {
     private val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
     private val v = DialogVideoBinding.inflate(activity.layoutInflater)
@@ -35,6 +35,14 @@ class VideoPlayer(
             pause()
             onShare()
         }
+        v.btnStop.setOnClickListener {
+            pause()
+            ended = false
+            player?.seekTo(0, MediaPlayer.SEEK_CLOSEST)
+            showTime(0)
+            showButton()
+        }
+        v.btnMute.setOnClickListener { mute(!muted) }
         v.btnPlay.setOnClickListener { if (v.video.isPlaying) pause() else play() }
         v.root.setOnClickListener { showControls(!v.controls.isVisible) }
         v.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -58,7 +66,9 @@ class VideoPlayer(
         v.video.setOnPreparedListener {
             player = it
             v.seek.max = it.duration.coerceAtLeast(1)
-            v.tvLength.text = clock(it.duration)
+            v.tvLength.text = VideoCard.clock(it.duration)
+            mute(muted)
+            if (startAt > 0) it.seekTo(startAt.toLong(), MediaPlayer.SEEK_CLOSEST)
             play()
         }
         v.video.setOnCompletionListener {
@@ -74,6 +84,7 @@ class VideoPlayer(
         dialog.setOnDismissListener {
             v.root.removeCallbacks(tick)
             v.root.removeCallbacks(hide)
+            onClose(if (ended || player == null) 0 else v.video.currentPosition, muted)
             player = null
             v.video.stopPlayback()
         }
@@ -100,6 +111,14 @@ class VideoPlayer(
         hideSoon()
     }
 
+    private fun mute(on: Boolean) {
+        muted = on
+        val volume = if (on) 0f else 1f
+        player?.setVolume(volume, volume)
+        v.btnMute.setImageResource(if (on) R.drawable.ic_muted else R.drawable.ic_sound)
+        v.btnMute.contentDescription = if (on) "Unmute" else "Mute"
+    }
+
     private fun hideSoon() {
         v.root.removeCallbacks(hide)
         v.root.postDelayed(hide, 2500)
@@ -118,8 +137,6 @@ class VideoPlayer(
 
     private fun showTime(ms: Int) {
         v.seek.progress = ms
-        v.tvTime.text = clock(ms)
+        v.tvTime.text = VideoCard.clock(ms)
     }
-
-    private fun clock(ms: Int) = String.format(Locale.US, "%d:%02d", ms / 60_000, ms / 1000 % 60)
 }

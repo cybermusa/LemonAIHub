@@ -52,6 +52,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Chats go on working while you open other chats, start new ones or leave the app, and several chats can work at the same time. Every AI shows its thinking steps, which open and close with a tap. Apps that an AI made appear as a card with an Open button."
+          body: "Pictures from the AIs come in full size and are shown exactly as sharp as the screen, with zoom. Videos play inside the chat with play, stop, mute, time, full screen and download. Photos and videos that you send appear in the chat in full quality."
           files: release-apk/*.apk
           make_latest: true

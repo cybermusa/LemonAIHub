@@ -17,7 +17,7 @@ import java.util.UUID
  */
 object Videos {
     private const val MAX_ONE = 200L * 1024 * 1024
-    private const val STILL_SIDE = 1280
+    private const val STILL_SIDE = 2048
     private val name = Regex("[0-9a-f]{40}")
     private val types = mapOf("mp4" to "video/mp4", "webm" to "video/webm", "mov" to "video/quicktime")
 
@@ -41,6 +41,14 @@ object Videos {
         } catch (_: java.io.IOException) {
             // Without them there is only no still, and the video cannot be loaded a second time.
         }
+    }
+
+    /** Keeps a video that the user sends, so that it can be played in the chat. Returns its number and size, or null. */
+    fun keepSent(context: Context, input: InputStream): Triple<String, Int, Int>? {
+        val id = newId()
+        save(context, id, input) ?: return null
+        val size = Pictures.shape(context, id) ?: (16 to 9)
+        return Triple(id, size.first, size.second)
     }
 
     fun hasLinks(context: Context, id: String) = linksFile(context, id).let { it.exists() && it.readLines().size > 1 }
@@ -102,7 +110,7 @@ object Videos {
             val frame = reader.getFrameAtTime(200_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return
             val scale = minOf(1f, STILL_SIDE.toFloat() / maxOf(frame.width, frame.height))
             val still = if (scale == 1f) frame else Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt(), (frame.height * scale).toInt(), true)
-            File(Pictures.dir(context).apply { mkdirs() }, id).outputStream().use { still.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            File(Pictures.dir(context).apply { mkdirs() }, id).outputStream().use { still.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         } catch (_: Exception) {
             // The still of the page stays.
         } finally {

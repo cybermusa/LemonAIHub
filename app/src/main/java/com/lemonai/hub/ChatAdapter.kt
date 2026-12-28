@@ -63,8 +63,7 @@ class ChatAdapter(
     private val onOpenApp: (Int, String) -> Unit,
     private val onLiveDrawn: () -> Unit,
     private val onSavePicture: (String) -> Unit,
-    private val onVideo: (String, String) -> Unit,
-    private val onSaveVideo: (String) -> Unit,
+    private val videoHost: VideoCard.Host,
     private val onWriteAnswer: () -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -162,6 +161,7 @@ class ChatAdapter(
 
     /** Another chat is shown now. The caller draws the list again. */
     fun clearWork() {
+        stopVideo()
         progress = null
         live = null
         liveOpen = false
@@ -268,10 +268,43 @@ class ChatAdapter(
         b.tvStatus.isVisible = msg.isStatus
         b.aiContainer.isVisible = !msg.isUser && !msg.isStatus
         when {
-            msg.isUser -> b.tvUserText.text = msg.text
+            msg.isUser -> bindUser(b, msg)
             msg.isStatus -> b.tvStatus.text = msg.text
             else -> bindAnswer(b, msg, isLast, answered)
         }
+    }
+
+    /** Pictures and videos stand over the text, and other files are small signs. */
+    private fun bindUser(b: ItemChatMessageBinding, msg: ChatMessage) {
+        val ctx = b.root.context
+        val cut = msg.text.lastIndexOf(ATTACHED).takeIf { it >= 0 && msg.text.endsWith("]") }
+        val text = if (cut == null) msg.text else msg.text.take(cut).trim()
+        val names = if (cut == null) emptyList() else msg.text.substring(cut + ATTACHED.length, msg.text.length - 1).split(", ")
+        val media = if (msg.media.isEmpty()) emptyList() else MarkdownText.parse(msg.media).flatMap { (it as? MarkdownText.Gallery)?.pictures.orEmpty() }
+        b.tvUserText.text = text
+        b.tvUserText.isVisible = text.isNotEmpty()
+        b.userMedia.removeAllViews()
+        if (media.isNotEmpty()) b.userMedia.addView(
+            gallery(ctx, media, msg.id, room(ctx) - 60, sent = true),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        val shown = media.map { it.alt }.toMutableList()
+        names.filterNot { shown.remove(MarkdownText.nameIn(it)) }.forEach { name ->
+            b.userMedia.addView(TextView(ctx).apply {
+                this.text = name
+                textSize = 14f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                setTextColor(ContextCompat.getColor(ctx, R.color.ink))
+                setBackgroundResource(R.drawable.bg_chip)
+                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_file, 0, 0, 0)
+                compoundDrawablePadding = dp(ctx, 8)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(ctx, 14), dp(ctx, 9), dp(ctx, 16), dp(ctx, 9))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(ctx, 8) }
+            })
+        }
+        b.userMedia.isVisible = b.userMedia.childCount > 0
     }
 
     private fun bindAnswer(b: ItemChatMessageBinding, msg: ChatMessage, isLast: Boolean, answered: Boolean) {
@@ -339,12 +372,12 @@ class ChatAdapter(
             when (segment) {
                 is MarkdownText.Text -> box.addView(bodyText(ctx, segment.text, mono))
                 is MarkdownText.Table -> box.addView(table(ctx, segment, mono))
-                is MarkdownText.Gallery -> box.addView(gallery(ctx, segment.pictures))
+                is MarkdownText.Gallery -> box.addView(gallery(ctx, segment.pictures, msg.id))
                 is MarkdownText.Row -> box.addView(LinearLayout(ctx).apply {
                     setPadding(0, dp(ctx, 10), 0, dp(ctx, 10))
                     val side = minOf(segment.picture.width.takeIf { it > 0 } ?: 110, 118)
                     val view = picture(ctx, segment.picture, side, side)
-                    addView(if (segment.picture.video) withButtons(ctx, view, segment.picture) else view)
+                    addView(if (segment.picture.video) videoCard(ctx, segment.picture, msg.id, room(ctx)) else view)
                     val text = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
                     addSegments(text, segment.body, mono, msg)
                     addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(ctx, 14) })
@@ -415,11 +448,11 @@ class ChatAdapter(
         setBackgroundResource(R.drawable.bg_picture)
         clipToOutline = true
         if (p.id.isEmpty()) return@apply
-        Pictures.show(this, p.id, if (width > 150) 1200 else 600)
-        setOnClickListener { if (p.video) onVideo(p.id, p.alt) else onPicture(p.id, p.alt) }
+        Pictures.show(this, p.id, dp(ctx, width), dp(ctx, height))
+        if (!p.video) setOnClickListener { onPicture(p.id, p.alt) }
     }
 
-    /** Puts the buttons over a picture or a video that have the room for them. */
+    /** Puts the button over a picture that has the room for it. A video without a number is still on its way. */
     private fun withButtons(ctx: Context, picture: ImageView, p: MarkdownText.Picture) = FrameLayout(ctx).apply {
         addView(picture)
         if (p.video) addView(ImageView(ctx).apply {
@@ -428,33 +461,93 @@ class ChatAdapter(
             scaleType = ImageView.ScaleType.CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, FrameLayout.LayoutParams(dp(ctx, 56), dp(ctx, 56), Gravity.CENTER))
-        if (p.id.isEmpty() || picture.layoutParams.width < dp(ctx, 110)) return@apply
+        if (p.id.isEmpty() || p.video || picture.layoutParams.width < dp(ctx, 110)) return@apply
         addView(ImageButton(ctx).apply {
             setImageResource(R.drawable.ic_download)
             setBackgroundResource(R.drawable.bg_over_picture)
-            contentDescription = if (p.video) "Download video" else "Download picture"
-            setOnClickListener { if (p.video) onSaveVideo(p.id) else onSavePicture(p.id) }
+            contentDescription = "Download picture"
+            setOnClickListener { onSavePicture(p.id) }
         }, FrameLayout.LayoutParams(dp(ctx, 42), dp(ctx, 42), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(ctx, 10), dp(ctx, 10)) })
     }
 
-    private fun gallery(ctx: Context, pictures: List<MarkdownText.Picture>): View {
-        val room = (ctx.resources.displayMetrics.widthPixels / ctx.resources.displayMetrics.density).toInt() - 48
-        val row = LinearLayout(ctx).apply { setPadding(0, dp(ctx, 8), 0, dp(ctx, 8)) }
+    /** The width of the text of an answer in dp. */
+    private fun room(ctx: Context) = (ctx.resources.displayMetrics.widthPixels / ctx.resources.displayMetrics.density).toInt() - 48
+
+    /** Height for a width of 1. The file knows it better than the page, which often cuts a part off. */
+    private fun shapeOf(ctx: Context, p: MarkdownText.Picture, other: Float): Float {
+        val (w, h) = Pictures.shape(ctx, p.id) ?: (p.width to p.height)
+        return if (w > 0 && h > 0) (h.toFloat() / w).coerceIn(0.2f, 4f) else other
+    }
+
+    /** The one video that was started. Its card stays the same while its row is drawn again. */
+    private var activeVideo: VideoCard? = null
+    private var activeRow = 0L
+
+    /** Called by the card that starts to play. */
+    fun videoStarted(card: VideoCard) {
+        if (activeVideo === card) return
+        activeVideo?.stop()
+        activeVideo = card
+        activeRow = card.tag as? Long ?: 0L
+    }
+
+    fun pauseVideo() {
+        activeVideo?.pause()
+    }
+
+    fun stopVideo() {
+        activeVideo?.stop()
+        activeVideo = null
+    }
+
+    private fun videoCard(ctx: Context, p: MarkdownText.Picture, row: Long, room: Int): View {
+        val shape = shapeOf(ctx, p, 0.5625f)
+        // The buttons need some width.
+        val width = minOf(room, (520 / shape).toInt()).coerceAtLeast(minOf(room, 240))
+        val height = (width * shape).toInt().coerceIn(150, 520)
+        val card = activeVideo?.takeIf { it.id == p.id && activeRow == row }?.also { (it.parent as? ViewGroup)?.removeView(it) }
+            ?: VideoCard(ctx, p.id, p.alt, videoHost).also { it.tag = row }
+        card.layoutParams = LinearLayout.LayoutParams(dp(ctx, width), dp(ctx, height))
+        card.still(dp(ctx, width), dp(ctx, height))
+        return card
+    }
+
+    /** Pictures in one row, and videos one under the other. [sent] ones come from the user, who has them already. */
+    private fun gallery(ctx: Context, pictures: List<MarkdownText.Picture>, id: Long, room: Int = room(ctx), sent: Boolean = false): View {
+        val videos = pictures.filter { it.video && it.id.isNotEmpty() }
+        val others = pictures - videos.toSet()
+        if (videos.isEmpty()) return pictureRow(ctx, others, room, sent)
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (sent) Gravity.END else Gravity.START
+            if (others.isNotEmpty()) addView(pictureRow(ctx, others, room, sent))
+            videos.forEach {
+                val card = videoCard(ctx, it, id, room)
+                (card.layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(ctx, 8), 0, dp(ctx, 8))
+                addView(card)
+            }
+        }
+    }
+
+    private fun pictureRow(ctx: Context, pictures: List<MarkdownText.Picture>, room: Int, sent: Boolean): View {
+        val row = LinearLayout(ctx).apply { setPadding(0, dp(ctx, if (sent) 0 else 8), 0, dp(ctx, 8)) }
+        fun add(p: MarkdownText.Picture, width: Int, height: Int) =
+            row.addView(picture(ctx, p, width, height).let { if (sent) it else withButtons(ctx, it, p) })
         if (pictures.size == 1) {
             val p = pictures[0]
-            val shape = if (p.width > 0 && p.height > 0) p.height.toFloat() / p.width else 0.66f
+            val shape = shapeOf(ctx, p, 0.66f)
             // A picture that filled the page fills the chat as well.
-            val width = if (p.width == 0 || p.width >= 240) room else if (p.video) maxOf(p.width, 220) else p.width
-            val view = picture(ctx, p, width, (width * shape).toInt().coerceIn(40, 520))
-            row.addView(withButtons(ctx, view, p))
+            val most = if (sent) minOf(room, 280) else if (p.width == 0 || p.width >= 200) room else p.width
+            val high = if (sent) 340 else 560
+            // A tall one gets narrower, so that no part of it is cut off.
+            val width = minOf(most, (high / shape).toInt()).coerceAtLeast(minOf(most, 60))
+            add(p, width, (width * shape).toInt().coerceIn(40, high))
             return row
         }
-        val height = pictures.maxOf { it.height }.coerceIn(110, 190)
+        val height = if (sent) 150 else pictures.maxOf { it.height }.coerceIn(180, 260)
         pictures.forEachIndexed { i, p ->
-            val shape = if (p.width > 0 && p.height > 0) p.width.toFloat() / p.height else 1f
-            val view = picture(ctx, p, (height * shape).toInt().coerceIn(80, room), height)
             if (i > 0) row.addView(View(ctx), LinearLayout.LayoutParams(dp(ctx, 8), 1))
-            row.addView(withButtons(ctx, view, p))
+            add(p, (height / shapeOf(ctx, p, 1f)).toInt().coerceIn(80, room), height)
         }
         return HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
@@ -676,9 +769,11 @@ class ChatAdapter(
         Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
     }
 
-    private companion object {
-        const val THINKING = "Thinking it through"
-        const val MAX_TYPED = 12_000
-        const val MAX_LINES = 200
+    companion object {
+        /** Before the names of the files at the end of a message. */
+        const val ATTACHED = "[Attached: "
+        private const val THINKING = "Thinking it through"
+        private const val MAX_TYPED = 12_000
+        private const val MAX_LINES = 200
     }
 }

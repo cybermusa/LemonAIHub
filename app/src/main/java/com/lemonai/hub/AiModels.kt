@@ -26,7 +26,9 @@ data class ChatMessage(
     /** What the AI said about its work before the answer. */
     val steps: List<String> = emptyList(),
     /** One line of the AI about all of it, or blank. */
-    val heading: String = ""
+    val heading: String = "",
+    /** Pictures and videos that the user sent with it, written like those in answers. */
+    val media: String = ""
 ) {
     companion object {
         /** Sender label of small grey notices. The older app versions used the other two. */

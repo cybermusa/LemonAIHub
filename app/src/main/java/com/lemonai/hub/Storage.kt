@@ -3,6 +3,7 @@ package com.lemonai.hub
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.os.Environment
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -11,7 +12,7 @@ import java.io.File
 object Storage {
     const val LIMIT = 300_000_000L
     /** Sides of a picture that had to get smaller, and how many bytes are small enough. */
-    private val steps = listOf(1280 to 400_000L, 640 to 90_000L)
+    private val steps = listOf(2048 to 900_000L, 1440 to 380_000L)
 
     data class Use(val pictures: Long, val videos: Long, val zips: Long, val sites: Long, val chats: Long) {
         val media get() = pictures + videos + zips
@@ -68,14 +69,16 @@ object Storage {
         try {
             val picture = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return
             val scale = minOf(1f, side.toFloat() / maxOf(picture.width, picture.height))
-            val small = if (scale == 1f) picture
+            val fitting = if (scale == 1f) picture
             else Bitmap.createScaledBitmap(picture, maxOf(1, (picture.width * scale).toInt()), maxOf(1, (picture.height * scale).toInt()), true)
+            val small = Pictures.upright(fitting) { ExifInterface(file.path) }
             val out = ByteArrayOutputStream()
             // WEBP keeps see-through parts and is small. The newer names of it need Android 11.
             @Suppress("DEPRECATION")
-            small.compress(if (small.hasAlpha()) Bitmap.CompressFormat.WEBP else Bitmap.CompressFormat.JPEG, 82, out)
+            small.compress(if (small.hasAlpha()) Bitmap.CompressFormat.WEBP else Bitmap.CompressFormat.JPEG, 90, out)
             if (out.size() == 0 || out.size() >= file.length()) return
             val time = file.lastModified()
+            Pictures.forget(file.name)
             val part = File(file.path + ".part")
             part.writeBytes(out.toByteArray())
             if (part.renameTo(file)) file.setLastModified(time) else part.delete()

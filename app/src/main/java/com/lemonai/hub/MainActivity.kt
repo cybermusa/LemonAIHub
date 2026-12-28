@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -34,6 +35,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
@@ -166,6 +169,9 @@ class MainActivity : AppCompatActivity() {
         /** It shows something else than a chat, such as the connectors. */
         var detour = false
         var hasFiles = false
+        /** The app is getting a picture there, and [grabbed] is what the page wanted to download. */
+        var grabbing = false
+        var grabbed = ""
         /** The chat that the page of Muse shows now, or empty when it shows the main one. */
         var museShows = ""
         /** Where the page was before the last new chat was opened there. */
@@ -371,6 +377,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         leftAtWork = runs.any { !it.quiet }
+        chatAdapter.pauseVideo()
         // What was understood so far stays in the box.
         if (binding.rowSpeaking.isVisible) endVoice(keep = true)
     }
@@ -382,6 +389,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainScope.cancel()
+        chatAdapter.stopVideo()
         TaskService.stop(this)
         pages.forEach { it.web?.destroy() }
         super.onDestroy()
@@ -615,7 +623,8 @@ class MainActivity : AppCompatActivity() {
         wv.webViewClient = engineClient(page)
         wv.webChromeClient = engineChromeClient(page)
         wv.setDownloadListener { url, userAgent, disposition, mimeType, _ ->
-            downloadFromPage(url, userAgent, disposition, mimeType)
+            // The app pressed the download button itself to get a picture in full size.
+            if (page.grabbing) page.grabbed = url else downloadFromPage(url, userAgent, disposition, mimeType)
         }
         page.web = wv
         binding.webViewContainer.addView(wv, 0)
@@ -1184,15 +1193,57 @@ class MainActivity : AppCompatActivity() {
         follow = true
 
         val names = files.joinToString(", ") { it.name }
-        val shown = listOf(prompt, if (files.isEmpty()) "" else "$ATTACHED$names]")
+        val shown = listOf(prompt, if (files.isEmpty()) "" else "${ChatAdapter.ATTACHED}$names]")
             .filter { it.isNotEmpty() }.joinToString("\n\n")
-        addMessage(ChatMessage(isUser = true, senderLabel = "You", text = shown))
+        val message = ChatMessage(isUser = true, senderLabel = "You", text = shown)
+        addMessage(message)
+        if (files.any(::isMedia)) showSentMedia(currentSession, message, files.filter(::isMedia))
+    }
+
+    private fun isMedia(file: StagedAttachment) = file.mimeType.startsWith("image/") || file.mimeType.startsWith("video/")
+
+    /** Keeps the pictures and videos of a message in the app in full quality, and shows them in the chat. */
+    private fun showSentMedia(session: ChatSession, message: ChatMessage, files: List<StagedAttachment>) {
+        mainScope.launch {
+            val media = withContext(Dispatchers.IO) {
+                files.mapNotNull { file ->
+                    val name = MarkdownText.nameIn(file.name)
+                    try {
+                        // A very long video would push everything else out of the room the app has.
+                        val length = contentResolver.openAssetFileDescriptor(file.uri, "r")?.use { it.length } ?: 0
+                        if (length > Storage.LIMIT / 2) return@mapNotNull null
+                        contentResolver.openInputStream(file.uri)?.use { input ->
+                            if (file.mimeType.startsWith("video/")) Videos.keepSent(applicationContext, input)?.let { (id, w, h) -> "![$name](vid:$id \"${w}x$h\")" }
+                            else Pictures.save(applicationContext, input.readBytes())?.let { id ->
+                                val (w, h) = Pictures.shape(applicationContext, id) ?: (0 to 0)
+                                "![$name](pic:$id \"${w}x$h\")"
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // It is still sent, and its name stays in the message.
+                        null
+                    } catch (_: OutOfMemoryError) {
+                        null
+                    }
+                }.joinToString("\n\n")
+            }
+            val at = session.messages.indexOfFirst { it.id == message.id }
+            if (media.isEmpty() || at < 0) return@launch
+            session.messages[at] = session.messages[at].copy(media = media)
+            saveSessions()
+            val row = chatMessages.indexOfFirst { it.id == message.id }
+            if (session !== currentSession || row < 0) return@launch
+            chatMessages[row] = session.messages[at]
+            chatAdapter.notifyItemChanged(row)
+            if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() }
+            tidyStorage()
+        }
     }
 
     private fun redoLast() {
         if (busy()) return
         val last = currentSession.messages.lastOrNull { it.isUser } ?: return
-        if (last.text.contains(ATTACHED)) {
+        if (last.text.contains(ChatAdapter.ATTACHED)) {
             toast("Attach the files again to retry this message")
             return
         }
@@ -1203,6 +1254,10 @@ class MainActivity : AppCompatActivity() {
         binding.attachmentChipContainer.removeAllViews()
         binding.attachmentScroll.isVisible = stagedAttachments.isNotEmpty()
         stagedAttachments.forEach { file ->
+            if (isMedia(file)) {
+                binding.attachmentChipContainer.addView(mediaChip(file))
+                return@forEach
+            }
             val chip = TextView(this).apply {
                 text = getString(R.string.attachment_chip, file.name)
                 textSize = 13f
@@ -1223,6 +1278,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------------------------------------------------------------- running a task
+
+    /** A small picture of what will be sent, with a cross to take it away. */
+    private fun mediaChip(file: StagedAttachment) = FrameLayout(this).apply {
+        val video = file.mimeType.startsWith("video/")
+        layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply { marginEnd = dp(8) }
+        setBackgroundResource(R.drawable.bg_picture)
+        clipToOutline = true
+        addView(ImageView(this@MainActivity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = file.name
+            Pictures.preview(this, file.uri, video, dp(84))
+        }, FrameLayout.LayoutParams(dp(84), dp(84)))
+        if (video) addView(ImageView(this@MainActivity).apply {
+            setImageResource(R.drawable.ic_play)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+        addView(ImageButton(this@MainActivity).apply {
+            setImageResource(R.drawable.ic_remove)
+            // The sign is small, but the finger gets more room.
+            background = InsetDrawable(ContextCompat.getDrawable(context, R.drawable.bg_over_picture), dp(8))
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "Remove ${file.name}"
+            setOnClickListener {
+                stagedAttachments.remove(file)
+                renderAttachmentChips()
+            }
+        }, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.END))
+    }
 
     private fun runTask(prompt: String, files: List<StagedAttachment>) {
         launchTask {
@@ -1940,7 +2023,7 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun grabState(wv: WebView, script: () -> String): JSONObject {
         var state = JSONObject()
-        withTimeoutOrNull(60_000) {
+        withTimeoutOrNull(100_000) {
             while (true) {
                 state = evalJson(wv, script()) ?: state
                 if (state.optString("state") != "RUNNING") break
@@ -1969,19 +2052,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun pictureFrom(wv: WebView, id: String): ByteArray? {
-        val state = grabState(wv) { JsOrchestratorEngine.buildGrabPictureJs(id) }
+        val own = pages.firstOrNull { it.web === wv }
+        own?.grabbed = ""
+        own?.grabbing = true
+        val state = try {
+            grabState(wv) { JsOrchestratorEngine.buildGrabPictureJs(id) }
+        } finally {
+            own?.grabbing = false
+        }
         val small = (if (state.optString("state") == "OK") dataFrom(wv, id, state.optInt("size")) else null)?.takeIf { Pictures.size(it) != null }
         val links = state.optJSONArray("all").let { l -> (0 until (l?.length() ?: 0)).map { l!!.optString(it) } }
+        val caught = own?.grabbed.orEmpty()
         val page = wv.url.orEmpty()
         return withContext(Dispatchers.IO) {
             var picture = small
+            fun points(bytes: ByteArray?) = bytes?.let(Pictures::size)?.let { it.first.toLong() * it.second } ?: 0L
             // The page may only read its small copy, while the phone can load the big one.
-            if (picture == null || !state.optBoolean("full")) for (link in links) {
+            if (picture == null || !state.optBoolean("full")) for (link in (listOf(caught) + links).filter { it.startsWith("https:") }.distinct().take(5)) {
                 if (picture != null && link == links.last()) break
                 val bytes = Pictures.download(link, USER_AGENT, page) ?: continue
-                val size = Pictures.size(bytes) ?: continue
-                if (size.first > (picture?.let(Pictures::size)?.first ?: 0)) picture = bytes
-                break
+                if (points(bytes) > points(picture)) {
+                    picture = bytes
+                    break
+                }
             }
             picture
         }
@@ -2069,53 +2162,51 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun injectLocalFileIntoWebView(engineIdx: Int, file: File, mimeType: String) {
         val wv = web(engineIdx) ?: return
-        val b64 = withContext(Dispatchers.IO) {
-            try {
-                Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-            } catch (_: Throwable) {
-                null
-            }
-        } ?: return
-
-        val fileId = UUID.randomUUID().toString()
-        val chunkSize = 256 * 1024
-        wv.evaluateJavascript(JsOrchestratorEngine.buildInitFileTransferJs(fileId, file.name, mimeType), null)
-        var offset = 0
-        while (offset < b64.length) {
-            val end = minOf(offset + chunkSize, b64.length)
-            wv.evaluateJavascript(JsOrchestratorEngine.buildAppendChunkJs(fileId, b64.substring(offset, end)), null)
-            offset = end
-        }
-        wv.evaluateJavascript(JsOrchestratorEngine.buildCommitFilesJs(listOf(fileId)), null)
+        val id = handOver(wv, file.name, mimeType) { file.inputStream() } ?: return
+        wv.evaluateJavascript(JsOrchestratorEngine.buildCommitFilesJs(listOf(id)), null)
     }
 
     private suspend fun injectFilesIntoWebView(engineIdx: Int, files: List<StagedAttachment>) {
         val wv = web(engineIdx) ?: return
-        val encoded = withContext(Dispatchers.IO) {
-            files.mapNotNull { file ->
-                try {
-                    val bytes = contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
-                    if (bytes != null) Triple(UUID.randomUUID().toString(), file, Base64.encodeToString(bytes, Base64.NO_WRAP))
-                    else null
-                } catch (_: Throwable) {
-                    null
-                }
+        val ids = files.mapNotNull { file -> handOver(wv, file.name, file.mimeType) { contentResolver.openInputStream(file.uri) } }
+        if (ids.size < files.size) addStatus(if (files.size == 1) "The file could not be read, so it was not sent" else "${files.size - ids.size} files could not be read, so they were not sent")
+        if (ids.isNotEmpty()) wv.evaluateJavascript(JsOrchestratorEngine.buildCommitFilesJs(ids), null)
+    }
+
+    /** Gives the page a file bit by bit and unchanged, so that a long video does not fill the memory. */
+    private suspend fun handOver(wv: WebView, name: String, mimeType: String, open: () -> java.io.InputStream?): String? {
+        val id = UUID.randomUUID().toString()
+        val input = withContext(Dispatchers.IO) {
+            try {
+                open()
+            } catch (_: Exception) {
+                null
             }
-        }
-        val chunkSize = 256 * 1024
-        val ids = mutableListOf<String>()
-        for ((id, meta, b64) in encoded) {
-            ids.add(id)
-            wv.evaluateJavascript(JsOrchestratorEngine.buildInitFileTransferJs(id, meta.name, meta.mimeType), null)
-            var offset = 0
-            while (offset < b64.length) {
-                val end = minOf(offset + chunkSize, b64.length)
-                wv.evaluateJavascript(JsOrchestratorEngine.buildAppendChunkJs(id, b64.substring(offset, end)), null)
-                offset = end
+        } ?: return null
+        wv.evaluateJavascript(JsOrchestratorEngine.buildInitFileTransferJs(id, name, mimeType), null)
+        return try {
+            // Every part is a whole number of three bytes, so the page can read it alone.
+            val buffer = ByteArray(192 * 1024)
+            var part = 0
+            while (true) {
+                val text = withContext(Dispatchers.IO) {
+                    var n = 0
+                    while (n < buffer.size) {
+                        val more = input.read(buffer, n, buffer.size - n)
+                        if (more < 0) break
+                        n += more
+                    }
+                    if (n == 0) null else Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP)
+                } ?: break
+                val script = JsOrchestratorEngine.buildAppendChunkJs(id, text)
+                // Now and then the page has to keep up.
+                if (++part % 8 == 0) evalJs(wv, script) else wv.evaluateJavascript(script, null)
             }
-        }
-        if (ids.isNotEmpty()) {
-            wv.evaluateJavascript(JsOrchestratorEngine.buildCommitFilesJs(ids), null)
+            id
+        } catch (_: java.io.IOException) {
+            null
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { input.close() }
         }
     }
 
@@ -2135,8 +2226,7 @@ class MainActivity : AppCompatActivity() {
             onOpenApp = ::openApp,
             onLiveDrawn = { if (follow) binding.rvChat.doOnNextLayout { scrollToEnd() } },
             onSavePicture = ::savePicture,
-            onVideo = ::showVideo,
-            onSaveVideo = ::saveVideo,
+            videoHost = videoHost,
             onWriteAnswer = { setPrompt("") }
         )
         // The list would keep the last tapped text in view and jump back to it while a task runs.
@@ -2154,7 +2244,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initChatSessions() {
         sessions = ChatSessionStore.loadAll(this)
-        val texts = sessions.flatMap { s -> s.messages.map { it.text } }
+        val texts = sessions.flatMap { s -> s.messages.map { it.text + it.media } }
         mainScope.launch(Dispatchers.IO) {
             Pictures.prune(applicationContext, texts.asSequence())
             Videos.prune(applicationContext, texts.asSequence())
@@ -2549,10 +2639,11 @@ class MainActivity : AppCompatActivity() {
         if (Pictures.file(this, id) == null) return
         val dialog = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar)
         val v = DialogPictureBinding.inflate(layoutInflater)
-        Pictures.show(v.ivPicture, id, 2600)
+        // As many points as the picture has, for looking closer.
+        Pictures.show(v.ivPicture, id, 4096, 4096, fill = false)
         v.ivPicture.contentDescription = name.ifEmpty { "Picture" }
         v.btnClosePicture.setOnClickListener { dialog.dismiss() }
-        v.ivPicture.setOnClickListener { dialog.dismiss() }
+        v.ivPicture.setOnClickListener { v.pictureButtons.isVisible = !v.pictureButtons.isVisible }
         v.btnSavePicture.setOnClickListener { savePicture(id) }
         v.btnSharePicture.setOnClickListener { sharePicture(id) }
         dialog.setContentView(v.root)
@@ -2600,6 +2691,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun videoIsGone(id: String) {
+        if (currentSession.messages.any { id in it.media }) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("The copy in the app is gone")
+                .setMessage("The app makes room now and then. The video that you sent is still where you picked it on your phone.")
+                .setPositiveButton("Close", null).show()
+            return
+        }
         val engine = currentSession.messages.firstOrNull { id in it.text }?.engine ?: -1
         MaterialAlertDialogBuilder(this)
             .setTitle("The video could not be loaded")
@@ -2609,10 +2707,17 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showVideo(id: String, name: String) = withVideo(id) { file ->
-        VideoPlayer(this, file, name, onSave = { saveVideo(id) }, onShare = { shareVideo(file) }, onProblem = {
-            toast("This phone cannot play the video. Download it and try another player.")
-        }).show()
+    private val videoHost = object : VideoCard.Host {
+        override fun withVideo(id: String, action: (File) -> Unit) = this@MainActivity.withVideo(id, action)
+        override fun saveVideo(id: String) = this@MainActivity.saveVideo(id)
+        override fun cannotPlay() = toast("This phone cannot play the video. Download it and try another player.")
+        override fun started(card: VideoCard) = chatAdapter.videoStarted(card)
+        override fun fullScreen(id: String, name: String, at: Int, muted: Boolean, back: (Int, Boolean) -> Unit) = withVideo(id) { file ->
+            VideoPlayer(
+                this@MainActivity, file, name, at, muted,
+                onSave = { saveVideo(id) }, onShare = { shareVideo(file) }, onProblem = ::cannotPlay, onClose = back
+            ).show()
+        }
     }
 
     private fun saveVideo(id: String) = withVideo(id) { file ->
@@ -2946,7 +3051,9 @@ class MainActivity : AppCompatActivity() {
 
     /** What was written here has its pictures and files, so only the rest is taken from the account. */
     private fun takeOver(session: ChatSession, mine: List<ChatMessage>, loaded: List<ChatMessage>) {
-        val known = mine.isNotEmpty() && mine.first().text.take(40) == loaded.first().text.take(40)
+        // The account does not have the names of the files in the text.
+        fun start(m: ChatMessage) = m.text.substringBefore(ChatAdapter.ATTACHED).trim().take(40)
+        val known = mine.isNotEmpty() && (start(mine.first()) == start(loaded.first()) || start(mine.first()).isEmpty())
         session.messages.clear()
         session.messages.addAll(loaded.mapIndexed { i, m -> mine.getOrNull(i)?.takeIf { known && it.isUser == m.isUser } ?: m })
         saveSessions()
@@ -3783,7 +3890,6 @@ class MainActivity : AppCompatActivity() {
         const val MUSE_ASIDE = "#side"
         /** About half an hour. */
         const val MAX_TICKS = 4000
-        const val ATTACHED = "[Attached: "
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
         val NIGHT_MODES = listOf(

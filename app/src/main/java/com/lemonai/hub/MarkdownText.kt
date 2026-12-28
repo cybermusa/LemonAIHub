@@ -34,6 +34,9 @@ object MarkdownText {
     /** The AI asks back and waits. The answers have numbers, or boxes when [many] can be chosen. */
     data class Ask(val question: String, val options: List<String>, val many: Boolean) : Segment
 
+    /** A file name the way it can stand in the text for a picture. */
+    fun nameIn(name: String) = name.replace(Regex("[\\[\\]()\"\\n<>]"), " ").replace(Regex("\\s+"), " ").trim()
+
     /** [id] is a file of [Pictures], and of [Videos] if it is a [video]. The size is the one on the AI's page. */
     data class Picture(val id: String, val alt: String, val width: Int, val height: Int, val video: Boolean = false)
     data class Gallery(val pictures: List<Picture>) : Segment

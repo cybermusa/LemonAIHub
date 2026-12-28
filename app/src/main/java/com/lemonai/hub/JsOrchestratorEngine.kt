@@ -493,7 +493,10 @@ object JsOrchestratorEngine {
         return """
             (function() {
                 if (window.__limeFiles && window.__limeFiles[$idJson]) {
-                    window.__limeFiles[$idJson].chunks.push($chunkJson);
+                    const bin = atob($chunkJson);
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    window.__limeFiles[$idJson].chunks.push(bytes);
                 }
             })();
         """.trimIndent()
@@ -510,11 +513,7 @@ object JsOrchestratorEngine {
                     for (const id of ids) {
                         const entry = store[id];
                         if (!entry) continue;
-                        const b64 = entry.chunks.join('');
-                        const bin = atob(b64);
-                        const bytes = new Uint8Array(bin.length);
-                        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                        dt.items.add(new File([bytes], entry.name, { type: entry.mime || 'application/octet-stream' }));
+                        dt.items.add(new File(entry.chunks, entry.name, { type: entry.mime || 'application/octet-stream' }));
                         delete store[id];
                     }
                     if (dt.files.length === 0) return 'NO_FILES';
@@ -1216,17 +1215,15 @@ object JsOrchestratorEngine {
                 if (!p) return JSON.stringify({ state: 'FAILED', all: [] });
                 if (!p.state) {
                     p.state = 'RUNNING';
-                    // The page often shows a small copy. The biggest one comes first.
+                    // The page often shows a small copy. Addresses of bigger ones come first.
                     p.all = [];
                     if (p.src) {
-                        const sized = (p.src.match(/^(https:\/\/[\w.-]+\.(?:googleusercontent|ggpht)\.com\/[^=?]+)=[swh]\d+[\w-]*$/) || [])[1];
-                        if (sized) p.all.push(sized + '=s0', sized + '=s4096-rj', sized + '=s2048-rj');
+                        const google = p.src.match(/^(https:\/\/[\w.-]+\.(?:googleusercontent|ggpht)\.com\/[^=?]+)=[swh]\d+[\w-]*(?:\?.*)?$/);
+                        if (google) p.all.push(google[1] + '=s0' + (/\/(?:rd-)?gg(?:-dl)?\//.test(p.src) ? '?alr=yes' : ''), google[1] + '=s0', google[1] + '=s4096-rj');
                         const wide = (p.el.getAttribute('srcset') || '').split(/,\s+/).map(x => x.trim().split(/\s+/)).filter(x => x[1]).sort((a, b) => parseFloat(b[1]) - parseFloat(a[1]))[0];
                         if (wide) p.all.push(new URL(wide[0], location.href).href);
                         const link = p.el.closest('a[href]');
                         if (link && /\.(?:png|jpe?g|webp)(?:$|\?)/i.test(link.href)) p.all.push(link.href);
-                        p.all.push(p.src);
-                        p.all = Array.from(new Set(p.all));
                     }
                     const LIMIT = 4096;
                     const read = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = no; r.readAsDataURL(blob); });
@@ -1241,6 +1238,116 @@ object JsOrchestratorEngine {
                     };
                     const load = url => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
                     const behind = el => { for (let e = el; e; e = e.parentElement) { const b = getComputedStyle(e).backgroundColor; if (b && !/^(transparent|rgba\(\d+, \d+, \d+, 0\))$/.test(b)) return b; } return '#fff'; };
+                    // The biggest copy so far.
+                    let best = null, side = 0, shape = 0, most = 0;
+                    const keep = async blob => {
+                        if (!blob || /^(text|video|audio)\//.test(blob.type)) return false;
+                        let w = 0, h = 0;
+                        try { const i = await createImageBitmap(blob); w = i.width; h = i.height; i.close(); } catch (e) { return false; }
+                        // Another picture of the page has another shape.
+                        if (!shape) shape = p.el.naturalWidth && p.el.naturalHeight ? p.el.naturalWidth / p.el.naturalHeight : w / h;
+                        if (!w || Math.abs(w / h / shape - 1) > 0.03 || w * h < most || (w * h === most && blob.size <= best.size)) return false;
+                        best = blob; side = Math.max(w, h); most = w * h;
+                        return true;
+                    };
+                    const get = async src => {
+                        let at = src;
+                        for (let hop = 0; hop < 6; hop++) {
+                            let r = null, u;
+                            try { u = new URL(at, location.href); } catch (e) { return null; }
+                            const mine = /^(blob|data):$/.test(u.protocol) || u.origin === location.origin;
+                            for (const how of mine ? ['include'] : /\.google\.com$/.test(u.hostname) ? ['include', 'omit'] : ['omit']) {
+                                try { r = await fetch(at, { credentials: how, signal: AbortSignal.timeout(20000) }); break; } catch (e) {}
+                            }
+                            if (!r || !r.ok) return null;
+                            const type = r.headers.get('content-type') || '';
+                            if (!/^text\/plain/.test(type)) { const b = await r.blob(); return /^image\/(png|jpe?g|webp|gif|avif)/.test(b.type) ? b : null; }
+                            // Google answers with the address of the next step.
+                            at = (await r.text()).trim();
+                            if (!/^https:\/\/[\w.-]+\.(?:google|googleusercontent)\.com\/\S+$/.test(at)) return null;
+                        }
+                        return null;
+                    };
+                    // ChatGPT has small copies in some places. The number of the file leads to the original.
+                    const original = async () => {
+                        const id = (p.src.match(/[?&]id=(file[-_][\w-]+)/) || [])[1];
+                        if (!id || !/thumbnail/i.test(p.src) || !/(^|\.)chatgpt\.com$/.test(location.hostname)) return [];
+                        try {
+                            const me = await (await fetch('/api/auth/session', { credentials: 'include' })).json();
+                            const o = await (await fetch('/backend-api/files/download/' + id + '?inline=true', { credentials: 'include', headers: { Authorization: 'Bearer ' + me.accessToken } })).json();
+                            return /^https:/.test(o.download_url || '') ? [o.download_url] : [];
+                        } catch (e) { return []; }
+                    };
+                    // The same file in another size, from the data that the page keeps next to the picture.
+                    const twins = () => {
+                        const file = u => { try { return new URL(u).pathname.split('/').pop(); } catch (e) { return ''; } };
+                        const mine = file(p.src), found = new Set(), seen = new Set(); let steps = 0;
+                        if (!/^https:/.test(p.src) || mine.length < 12) return [];
+                        const walk = (o, depth) => {
+                            if (steps++ > 4000 || !o) return;
+                            if (typeof o === 'string') { if (/^https:/.test(o) && o.length < 4000 && o !== p.src && file(o) === mine) found.add(o); return; }
+                            if (typeof o !== 'object' || depth > 7 || seen.has(o) || o.nodeType || o === window) return;
+                            seen.add(o);
+                            for (const k of Object.keys(o).slice(0, 80)) { if (!/^(_owner|_store|return|child|sibling|stateNode|alternate|ref)$/.test(k)) try { walk(o[k], depth + 1); } catch (e) {} }
+                        };
+                        const key = Object.keys(p.el).find(k => /^__react(?:Fiber|InternalInstance)\$/.test(k));
+                        for (let f = key ? p.el[key] : null, i = 0; f && i < 20; i++, f = f.return) walk(f.memoizedProps, 0);
+                        return Array.from(found).slice(0, 4);
+                    };
+                    const wait = ms => new Promise(ok => setTimeout(ok, ms));
+                    const label = e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('mattooltip'), e.getAttribute('data-test-id'), e.getAttribute('data-testid'), (e.innerText || '').slice(0, 60)].join(' ');
+                    const downloads = root => Array.from(root.querySelectorAll('button,a[download],[role="button"]')).filter(b => /\bdownload|\bsave (?:image|photo|picture)/i.test(label(b).replace(/[-_]/g, ' ')) && !/\b(code|pdf|csv|zip|app|video|audio|all)\b/i.test(label(b).replace(/[-_]/g, ' ')) && !b.disabled);
+                    /** Presses the page's download button and takes the file before it is saved. */
+                    const press = async button => {
+                        const blobs = [], links = [], make = URL.createObjectURL, click = HTMLAnchorElement.prototype.click, send = HTMLAnchorElement.prototype.dispatchEvent, open = window.open;
+                        const take = a => { if (!a || !a.href || !(a.hasAttribute('download') || /^blob:/.test(a.href))) return false; links.push(a.href); return true; };
+                        const stop = e => { const a = e.target && e.target.closest && e.target.closest('a[href]'); if (take(a)) e.preventDefault(); };
+                        URL.createObjectURL = function(o) { if (o instanceof Blob) blobs.push(o); return make.call(URL, o); };
+                        HTMLAnchorElement.prototype.click = function() { if (!take(this)) click.call(this); };
+                        HTMLAnchorElement.prototype.dispatchEvent = function(e) { return e && e.type === 'click' && !this.isConnected && take(this) ? true : send.call(this, e); };
+                        window.open = u => { if (u) links.push(String(new URL(u, location.href))); return null; };
+                        document.addEventListener('click', stop, true);
+                        try {
+                            const before = most;
+                            button.click();
+                            // Gemini can need half a minute to make the original.
+                            for (let i = 0; i < 180 && most <= before; i++) {
+                                await wait(200);
+                                while (blobs.length) await keep(blobs.shift());
+                                while (links.length) {
+                                    const u = links.shift();
+                                    await keep(await get(u));
+                                    if (/^https:/.test(u)) p.all.unshift(u);
+                                    // This was it, also when it is not bigger.
+                                    if (!blobs.length && !links.length) i = Math.max(i, 170);
+                                }
+                            }
+                        } finally {
+                            URL.createObjectURL = make; HTMLAnchorElement.prototype.click = click; delete HTMLAnchorElement.prototype.dispatchEvent; window.open = open;
+                            document.removeEventListener('click', stop, true);
+                        }
+                    };
+                    const askPage = async el => {
+                        for (let e = el.parentElement, i = 0; e && e !== document.body && i < 10; i++, e = e.parentElement) {
+                            if (Array.from(e.querySelectorAll('img')).filter(x => x.getBoundingClientRect().width >= 80).length > 1 || (e.innerText || '').length > 400) break;
+                            const b = downloads(e)[0];
+                            if (b) return press(b);
+                        }
+                        // The button can be in the big view of the picture.
+                        if (el.closest('a[href]')) return;
+                        const known = new Set(downloads(document)), place = location.href;
+                        const boxes = new Set(document.querySelectorAll('[role="dialog"],dialog'));
+                        el.click();
+                        let b = null;
+                        for (let i = 0; i < 15 && !b; i++) { await wait(200); b = downloads(document).find(x => !known.has(x)); }
+                        if (b) await press(b);
+                        const box = Array.from(document.querySelectorAll('[role="dialog"],dialog')).filter(d => !boxes.has(d)).pop();
+                        const close = box && Array.from(box.querySelectorAll('button,[role="button"]')).find(x => /\b(close|back|dismiss)\b/i.test(label(x)));
+                        if (close) close.click();
+                        await wait(300);
+                        if (box ? box.isConnected : b) (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+                        if (location.href !== place) history.back();
+                    };
                     (async () => {
                         const el = p.el, tag = el.tagName.toUpperCase();
                         const r = el.getBoundingClientRect();
@@ -1256,16 +1363,15 @@ object JsOrchestratorEngine {
                             const img = await load('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy)));
                             return draw(img, r.width * 2, r.height * 2, behind(el));
                         }
-                        try {
-                            for (const src of p.all) {
-                                try {
-                                    const mine = /^(blob:|data:)/.test(src) || new URL(src).origin === location.origin;
-                                    const r = await fetch(src, { credentials: mine ? 'include' : 'omit' });
-                                    const blob = r.ok ? await r.blob() : null;
-                                    if (blob && /^image\/(png|jpe?g|webp|gif)/.test(blob.type)) { p.full = src === p.all[0]; return await read(blob); }
-                                } catch (e) {}
-                            }
-                        } catch (e) {}
+                        if (p.src) {
+                            p.all = Array.from(new Set((await original()).concat(p.all, twins(), p.src)));
+                            for (const src of p.all.slice(0, 7)) await keep(await get(src));
+                            // Gemini and Muse show a copy of about 1000 pixels and give the original only to their own button.
+                            const small = side <= 1100 && side <= Math.max(el.naturalWidth || 0, el.naturalHeight || 0);
+                            if (best && small && el.isConnected && r.width >= 150 && !/(^|\.)(chatgpt\.com|openai\.com|claude\.ai)$/.test(location.hostname)) try { await askPage(el); } catch (e) {}
+                            p.full = side > 1100 || side > Math.max(el.naturalWidth || 0, el.naturalHeight || 0) || !p.all.some(u => /^https:/.test(u));
+                            if (best) return await read(best);
+                        }
                         if (tag !== 'IMG') throw 0;
                         return draw(el, el.naturalWidth || r.width * 2, el.naturalHeight || r.height * 2, '');
                     })().then(d => { p.data = d; p.state = d ? 'OK' : 'FAILED'; }, () => { p.state = 'FAILED'; });
