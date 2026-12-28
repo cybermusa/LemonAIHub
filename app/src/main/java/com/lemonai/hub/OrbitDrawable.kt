@@ -29,7 +29,7 @@ class OrbitDrawable(color: Int, private val density: Float) : Drawable() {
             val at = turn + i * 2 * PI / 3
             canvas.drawCircle(bounds.exactCenterX() + way * cos(at).toFloat(), bounds.exactCenterY() + way * sin(at + bend).toFloat(), dot, paint)
         }
-        if (isVisible) scheduleSelf(again, now + 32)
+        if (isVisible) scheduleSelf(again, now + 66)
     }
 
     override fun getIntrinsicWidth() = (22 * density).toInt()

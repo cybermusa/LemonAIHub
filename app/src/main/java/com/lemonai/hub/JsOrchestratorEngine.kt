@@ -10,16 +10,27 @@ object JsOrchestratorEngine {
             "Object.defineProperty(Document.prototype,'hidden',{configurable:true,get:()=>false});" +
             "Document.prototype.hasFocus=()=>true}catch(e){}"
 
+    /** Milliseconds between two pictures of a page that nobody sees. */
+    private const val SLOW_FRAME = 180
+
     /**
      * A page draws nothing while the app is not in view, and some sites wait for that before they
      * go on. Their work then goes on by the clock.
      */
     const val KEEP_GOING_JS =
         "(function(){if(window.__limeGoing)return;window.__limeGoing=true;const draw=window.requestAnimationFrame.bind(window)," +
-            "drop=window.cancelAnimationFrame.bind(window),late=new Map();window.requestAnimationFrame=f=>{let done=false;" +
+            "drop=window.cancelAnimationFrame.bind(window),late=new Map();let slow=false;const still=new Set();window.requestAnimationFrame=f=>{let done=false;" +
+            // Behind the chat nobody sees the page, and drawing it a few times a second is enough for the site.
+            "if(slow){const own=-(++window.__limeCount);late.set(own,setTimeout(()=>{late.delete(own);f(performance.now())},$SLOW_FRAME));return own}" +
             "const go=t=>{if(done)return;done=true;clearTimeout(late.get(id));late.delete(id);f(t)};const id=draw(go);" +
             "late.set(id,setTimeout(()=>{if(!done){drop(id);go(performance.now())}},300));return id};" +
-            "window.cancelAnimationFrame=id=>{clearTimeout(late.get(id));late.delete(id);drop(id)}})()"
+            "window.cancelAnimationFrame=id=>{clearTimeout(late.get(id));late.delete(id);if(id>0)drop(id)};window.__limeCount=0;" +
+            // Signs that turn or shimmer without an end keep the phone warm, so they stand still until somebody looks.
+            "window.__limePace=on=>{slow=on;try{if(on)document.getAnimations().forEach(a=>{if(a.playState==='running'&&a.effect&&a.effect.getTiming().iterations===Infinity){a.pause();still.add(a)}});" +
+            "else{still.forEach(a=>{try{a.play()}catch(e){}});still.clear()}}catch(e){}}})()"
+
+    /** Tells the page whether somebody looks at it. */
+    fun buildPaceJs(slow: Boolean) = "window.__limePace&&window.__limePace($slow)"
 
     const val CATCH_FILES_JS = """
             (function() {

@@ -138,17 +138,17 @@ class ChatAdapter(
             shown = minOf(shown, text.length)
             val left = text.length - shown
             // Long answers come in whole pieces, because drawing them many times costs too much.
-            val wanted = if (text.length > MAX_TYPED) text.length else shown + maxOf(4, left / 8)
+            val wanted = if (text.length > MAX_TYPED) text.length else shown + maxOf(8, left / 4)
             val part = MarkdownText.upTo(text, wanted)
             shown = part.first
             draw(part.second)
             onLiveDrawn()
-            if (shown < text.length) b.root.postDelayed(step, 60)
+            if (shown < text.length) b.root.postDelayed(step, TYPE_EVERY)
         }
 
         /** Only the parts that changed get new views. The last one changes nearly every time. */
         private fun draw(text: String) {
-            val now = MarkdownText.parse(text)
+            val now = shortened(MarkdownText.parse(text))
             val same = now.zip(drawn).takeWhile { (a, c) -> a == c }.size
             val box = b.liveBody
             while (box.childCount > same) box.removeViewAt(box.childCount - 1)
@@ -161,6 +161,13 @@ class ChatAdapter(
                 box.addView(holder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
             drawn = now
+        }
+
+        /** While long code is written, only its end is in view. All of it at every change would keep the phone hot. */
+        private fun shortened(parts: List<MarkdownText.Segment>): List<MarkdownText.Segment> {
+            val code = parts.lastOrNull() as? MarkdownText.Code ?: return parts
+            val lines = if (code.body.length < LONG_CODE) return parts else code.body.lines()
+            return parts.dropLast(1) + code.copy(body = lines.takeLast(LINES_IN_VIEW).joinToString("\n") { it.takeLast(400) })
         }
 
         fun stop() {
@@ -901,7 +908,10 @@ class ChatAdapter(
         /** Before the names of the files at the end of a message. */
         const val ATTACHED = "[Attached: "
         private const val THINKING = "Thinking it through"
-        private const val MAX_TYPED = 12_000
+        private const val MAX_TYPED = 4_000
+        private const val TYPE_EVERY = 110L
+        private const val LONG_CODE = 1_500
+        private const val LINES_IN_VIEW = 30
         private const val MAX_LINES = 200
     }
 }

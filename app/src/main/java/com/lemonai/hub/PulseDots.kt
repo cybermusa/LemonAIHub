@@ -21,7 +21,7 @@ class PulseDots(context: Context, attrs: AttributeSet?) : View(context, attrs) {
             paint.alpha = (150 + 105 * sin(2 * PI * (at - i * 0.18f))).toInt().coerceIn(45, 255)
             canvas.drawCircle(r + i * r * 3.4f, height / 2f, r, paint)
         }
-        if (isShown) postInvalidateDelayed(40)
+        if (isShown) postInvalidateDelayed(80)
     }
 
     private companion object {

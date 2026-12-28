@@ -56,6 +56,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "New: the AIs of a team now help each other. One that cannot make a picture asks another one for it, and the pictures go from AI to AI by themselves. Ask in Team for a motion graphics video: Claude plans it, you see the plan first and say yes or change it, the pictures are made, Gemini writes the code, and Claude checks it. The pictures are in the preview and in the ZIP. When an AI reaches its limit in the middle, another one goes on from there and does not start over."
+          body: "The phone stays cooler while the AIs work. Pages that nobody looks at are drawn far less often, in a team only the AI whose turn it is stays awake, and long code is read and drawn less often while it is written. Also from the last version: the AIs of a team ask each other for pictures and help, you see the plan of a motion graphics video first, and another AI goes on when one reaches its limit."
           files: release-apk/*.apk
           make_latest: true

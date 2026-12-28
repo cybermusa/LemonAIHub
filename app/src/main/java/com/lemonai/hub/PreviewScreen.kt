@@ -70,6 +70,8 @@ class PreviewScreen(
         dialog.setContentView(v.root)
         dialog.window?.let { w ->
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            // Twice as many pictures a second look the same here and make the phone hot.
+            w.attributes = w.attributes.apply { preferredRefreshRate = 60f }
             WindowCompat.getInsetsController(w, v.root).apply {
                 isAppearanceLightStatusBars = light
                 isAppearanceLightNavigationBars = light

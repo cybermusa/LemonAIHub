@@ -404,6 +404,7 @@ class MainActivity : AppCompatActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         leftAtWork = false
+        binding.root.post { if (!isDestroyed && runInView()?.live != null) showLive() }
     }
 
     /** A notification was tapped. It belongs to one chat. */
@@ -702,7 +703,11 @@ class MainActivity : AppCompatActivity() {
     private suspend fun claim(engine: Int): Page {
         val run = work ?: return frontPage(engine)
         run.turn = engine
-        run.pages[engine]?.let { return it }
+        run.pages.forEach { if (it != null && it.engine != engine) it.web?.stayAwake(false) }
+        run.pages[engine]?.let {
+            it.web?.stayAwake(true)
+            return it
+        }
         var waited = false
         while (true) {
             val mine = front[engine]?.takeIf { it.run == null && run.session === currentSession }
@@ -752,7 +757,8 @@ class MainActivity : AppCompatActivity() {
         val wv = AwakeWebView(this)
         val open = { engineLayerOpen && page === front[activeEngine] }
         wv.isCovered = { !open() }
-        wv.mayRest = { page.run == null && !page.loading && !open() && !(i == EngineConfigStore.IDX_CHATGPT && voiceParts != null) }
+        // In a team only the page whose turn it is has work.
+        wv.mayRest = { page.run.let { it == null || it.turn != page.engine } && !page.loading && !open() && !(i == EngineConfigStore.IDX_CHATGPT && voiceParts != null) }
         wv.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         )
@@ -785,7 +791,7 @@ class MainActivity : AppCompatActivity() {
         }
         page.web = wv
         binding.webViewContainer.addView(wv, 0)
-        if (page.run != null) wv.stayAwake(true)
+        if (page.run?.turn == i) wv.stayAwake(true)
         page.loading = true
         page.used = false
         page.detour = false
@@ -955,9 +961,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun engineTabs() = listOf(binding.engineTab0, binding.engineTab1, binding.engineTab2, binding.engineTab3)
 
+    private fun pace(wv: WebView, slow: Boolean) = wv.evaluateJavascript(JsOrchestratorEngine.buildPaceJs(slow), null)
+
     private fun selectEngineTab(index: Int) {
         activeEngine = index
-        frontPage(index).web?.bringToFront()
+        frontPage(index).web?.let {
+            it.bringToFront()
+            pace(it, slow = false)
+        }
         binding.engineProgress.visibility = View.INVISIBLE
         styleSegments(engineTabs(), index)
     }
@@ -1925,6 +1936,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Shows how far the open chat is with its work, or that there is none. */
     private fun showWork() {
+        // The dots move all the time, and a fast screen would draw everything twice as often for them.
+        val rate = if (runs.isEmpty()) 0f else 60f
+        if (window.attributes.preferredRefreshRate != rate) window.attributes = window.attributes.apply { preferredRefreshRate = rate }
         val run = runInView()
         binding.btnSend.setImageResource(if (isRunning) R.drawable.ic_stop else R.drawable.ic_send)
         binding.btnSend.contentDescription = if (isRunning) "Stop" else "Send"
@@ -1989,8 +2003,12 @@ class MainActivity : AppCompatActivity() {
         PAGE_PICTURE.replace(l.text) { "![${it.groupValues[1]}](pic:${it.groupValues[3]})" }
             .let { t -> PAGE_VIDEO.replace(t) { "![${it.groupValues[1]}](vid:${it.groupValues[3]})" } }.replace(NEEDS_FIX_AT_START, "").let(Crew::whileWriting)
 
+    private val isSeen get() = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+
     private fun showLive() {
         val l = live ?: return
+        // Nobody would see it. The newest state is drawn when the user comes back.
+        if (!isSeen) return
         val named = (work ?: runInView())?.group?.let { it != 0L && tabsOf(it).size > 1 } == true
         if (onScreen) chatAdapter.setLive(Live(l.engine, if (named) "" else engines[l.engine].name, liveText(l), l.steps, l.note.ifEmpty { l.now }, l.next, l.canSkip))
     }
@@ -2650,6 +2668,7 @@ class MainActivity : AppCompatActivity() {
         claim(engine)
         val wv = (if (engine == EngineConfigStore.IDX_EXTRA) readyMuse() else openPage(engine)) ?: return null
         if (work != null) wv.evaluateJavascript(JsOrchestratorEngine.KEEP_GOING_JS, null)
+        pace(wv, slow = false)
         return wv
     }
 
@@ -3310,8 +3329,33 @@ class MainActivity : AppCompatActivity() {
         val isEmpty get() = text.isBlank() && ask.isEmpty()
     }
 
+    /**
+     * How many ticks to wait before the page is read again. Reading and drawing a long answer is a
+     * lot of work, and it needs no reading twice a second when nobody looks or when nothing is there yet.
+     */
+    private fun restBetween(length: Int, waited: Int): Int {
+        val rest = when {
+            !isSeen || !onScreen || engineLayerOpen -> 4
+            length > 12_000 -> 4
+            length > 4_000 -> 3
+            length > 1_500 || (length == 0 && waited > 40) -> 2
+            else -> 1
+        }
+        return if (isHot()) rest * 2 else rest
+    }
+
+    /** Android says that the phone is warm already. */
+    private fun isHot() = android.os.Build.VERSION.SDK_INT >= 29 &&
+        (getSystemService(POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+
     /** Shows the answer in the chat while it is written, and returns it when the page is done. */
-    private suspend fun waitForReply(engine: Int, anchor: String, before: ResponseSnapshot): Reply? {
+    private suspend fun waitForReply(engine: Int, anchor: String, before: ResponseSnapshot): Reply? = try {
+        readUntilDone(engine, anchor, before)
+    } finally {
+        web(engine)?.let { pace(it, slow = false) }
+    }
+
+    private suspend fun readUntilDone(engine: Int, anchor: String, before: ResponseSnapshot): Reply? {
         var last = Reply()
         var activity = emptyList<String>()
         var same = 0
@@ -3319,27 +3363,43 @@ class MainActivity : AppCompatActivity() {
         var unsent = 0
         var wv = web(engine)
         work?.skip = false
-        repeat(MAX_TICKS) { tick ->
-            delay(TICK_MS)
+        var tick = 0
+        var remembered = -10
+        var drawn = 0
+        var looked = 0
+        while (tick < MAX_TICKS) {
+            val rest = if (unsent > 0) 1 else restBetween(last.text.length, tick)
+            for (i in 0 until rest) {
+                delay(TICK_MS)
+                if (work?.skip == true) break
+            }
+            tick += rest
             val page = web(engine)
             if (page == null || page !== wv) {
                 // Android closed the page to get memory. The answer goes on at the site, so the page opens again.
                 if (page != null) wv = readyPage(engine) ?: return null
-                return@repeat
+                continue
             }
+            pace(page, slow = !(engineLayerOpen && front[activeEngine]?.web === page))
             val snap = readSnapshot(page, engine, anchor, before.asked)
-            if (tick % 20 == 10) rememberPage(engine)
+            if (tick - remembered >= 20) {
+                remembered = tick
+                rememberPage(engine)
+            }
             val isNew = snap.text.isNotBlank() &&
                 (snap.count > before.count || snap.text != before.text || (snap.asked > before.asked && snap.after))
             val now = Reply(if (isNew) snap.text else last.text, if (snap.ask == before.ask) "" else snap.ask)
-            same = if (now == last && snap.activity == activity) same + 1 else 0
+            same = if (now == last && snap.activity == activity) same + rest else 0
             last = now
             activity = snap.activity
             live?.takeIf { it.engine == engine }?.let {
                 it.text = now.text
                 it.steps = Thoughts.add(it.steps, activity)
                 it.now = activity.lastOrNull().orEmpty()
-                if (same == 0 || tick % 20 == 0) showLive()
+                if (same == 0 || tick - drawn >= 20) {
+                    drawn = tick
+                    showLive()
+                }
             }
             if (work?.skip == true) {
                 work?.skip = false
@@ -3350,7 +3410,7 @@ class MainActivity : AppCompatActivity() {
                 if (unsent++ == 0) setStepNote("Sending")
                 if (unsent == NUDGE_TICKS || (snap.unsent == "FAILED" && unsent == 4)) evalJs(wv, JsOrchestratorEngine.buildNudgeJs())
                 if (unsent >= STUCK_TICKS) return Reply(stuck = true)
-                return@repeat
+                continue
             }
             if (unsent > 0) {
                 unsent = 0
@@ -3367,8 +3427,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (same >= enough) return now
             } else {
-                silent = if (same == 0) 0 else silent + 1
-                if (silent % 40 == 39 && !snap.streaming) problemIn(diagnoseEngine(engine))?.let {
+                silent = if (same == 0) 0 else silent + rest
+                if (silent == 0) looked = 0
+                val look = silent - looked >= 39
+                if (look) looked = silent
+                if (look && !snap.streaming) problemIn(diagnoseEngine(engine))?.let {
                     reportProblem(engine, it)
                     return null
                 }
