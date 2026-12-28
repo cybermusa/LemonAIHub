@@ -2413,15 +2413,20 @@ class MainActivity : AppCompatActivity() {
         val caught = own?.grabbed.orEmpty()
         val page = wv.url.orEmpty()
         return withContext(Dispatchers.IO) {
+            fun size(bytes: ByteArray?) = bytes?.let(Pictures::size)
+            fun points(bytes: ByteArray?) = size(bytes)?.let { it.first.toLong() * it.second } ?: 0L
             var picture = small
-            fun points(bytes: ByteArray?) = bytes?.let(Pictures::size)?.let { it.first.toLong() * it.second } ?: 0L
             // The page may only read its small copy, while the phone can load the big one.
-            if (picture == null || !state.optBoolean("full")) for (link in (listOf(caught) + links).filter { it.startsWith("https:") }.distinct().take(5)) {
-                if (picture != null && link == links.last()) break
-                val bytes = Pictures.download(link, USER_AGENT, page) ?: continue
-                if (points(bytes) > points(picture)) {
-                    picture = bytes
-                    break
+            if (picture == null || !state.optBoolean("full")) {
+                val want = state.optLong("want")
+                val shape = state.optDouble("shape", 0.0)
+                for (link in (listOf(caught) + links).filter { it.startsWith("https:") }.distinct().take(8)) {
+                    val bytes = Pictures.download(link, USER_AGENT, page) ?: continue
+                    val (w, h) = size(bytes) ?: continue
+                    // Another picture of the page has another shape.
+                    if (shape > 0 && kotlin.math.abs(w.toDouble() / h / shape - 1) > 0.03) continue
+                    if (points(bytes) > points(picture)) picture = bytes
+                    if (points(picture) >= maxOf(want, 1_300_000L)) break
                 }
             }
             picture
@@ -3079,11 +3084,75 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun savePicture(id: String) {
+    private fun savePicture(id: String) = withBest(id) { best ->
         mainScope.launch {
-            val done = withContext(Dispatchers.IO) { Pictures.saveToGallery(applicationContext, id) }
-            if (done != null) Toast.makeText(this@MainActivity, done, Toast.LENGTH_LONG).show() else sharePicture(id)
+            val done = withContext(Dispatchers.IO) { Pictures.saveToGallery(applicationContext, best) }
+            if (done != null) Toast.makeText(this@MainActivity, done, Toast.LENGTH_LONG).show() else shareBest(best)
         }
+    }
+
+    /** What was found for the small pictures of this run of the app. The same number when there is no bigger one. */
+    private val bestPictures = mutableMapOf<String, String>()
+
+    /** Gives [action] the picture, and first looks for the original when the app only has a small copy. */
+    private fun withBest(id: String, action: (String) -> Unit) {
+        val (w, h) = Pictures.shape(this, id) ?: (0 to 0)
+        val found = bestPictures[id]?.takeIf { Pictures.file(this, it) != null }
+        val message = currentSession.messages.lastOrNull { !it.isUser && "(pic:$id" in it.text }
+        if (found != null || maxOf(w, h) !in 1..SMALL_PICTURE || message == null || runOf(currentSession)?.quiet == false) return action(found ?: id)
+        var job: Job? = null
+        var over = false
+        fun finish(best: String) {
+            if (over) return
+            over = true
+            job?.cancel()
+            action(best)
+        }
+        val wait = MaterialAlertDialogBuilder(this).setTitle("Getting the full quality").setMessage("One moment")
+            .setPositiveButton("Use this size") { _, _ -> finish(id) }.setNegativeButton("Cancel", null)
+            .setOnDismissListener { if (!over) { over = true; job?.cancel() } }.show()
+        job = mainScope.launch {
+            var best: String? = null
+            withTimeoutOrNull(60_000) { again { findPicture(id)?.also { best = it.name } } }
+            if (over) return@launch
+            bestPictures[id] = best ?: id
+            job = null
+            finish(best ?: id)
+            wait.dismiss()
+            if (best != null) chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
+        }
+    }
+
+    /** Looks for picture [id] on the page of its AI again, and puts a bigger copy into the chat. */
+    private suspend fun findPicture(id: String): File? {
+        val session = thisChat
+        val at = session.messages.indexOfLast { !it.isUser && "(pic:$id" in it.text }
+        val message = session.messages.getOrNull(at) ?: return null
+        val engine = message.engine
+        if (!knownAt(session, engine)) return null
+        // Only Muse shows which answer belongs to which message.
+        if (engine != EngineConfigStore.IDX_EXTRA && session.messages.drop(at + 1).any { it.engine == engine }) return null
+        val (w, h) = Pictures.shape(this, id) ?: return null
+        val all = IN_PICTURE.findAll(message.text).map { it.groupValues[1] }.toList()
+        val asked = session.messages.take(at).lastOrNull { it.isUser }?.text.orEmpty().substringBefore(ChatAdapter.ATTACHED)
+        val wv = readyPage(engine) ?: return null
+        repeat(15) {
+            delay(800)
+            val there = PAGE_PICTURE.findAll(readSnapshot(wv, engine, anchorOf(asked)).text).toList()
+            // The places only say something when the page shows as many as the chat has.
+            if (there.size != all.size) return@repeat
+            val bytes = pictureFrom(wv, there[all.indexOf(id)].groupValues[2]) ?: return null
+            val (nw, nh) = Pictures.size(bytes) ?: return null
+            if (nw.toLong() * nh <= w.toLong() * h || kotlin.math.abs(nw.toDouble() / nh / (w.toDouble() / h) - 1) > 0.03) return null
+            val name = withContext(Dispatchers.IO) { Pictures.save(this@MainActivity, bytes) } ?: return null
+            val now = session.messages.indexOfFirst { it.id == message.id }
+            if (now < 0) return null
+            session.messages[now] = session.messages[now].let { it.copy(text = it.text.replace("(pic:$id", "(pic:$name")) }
+            if (session === currentSession) chatMessages.indexOfFirst { it.id == message.id }.takeIf { it >= 0 }?.let { chatMessages[it] = session.messages[now] }
+            saveSessions()
+            return Pictures.file(this, name)
+        }
+        return null
     }
 
     private fun showPicture(id: String, name: String) {
@@ -3101,7 +3170,9 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun sharePicture(id: String) {
+    private fun sharePicture(id: String) = withBest(id, ::shareBest)
+
+    private fun shareBest(id: String) {
         val file = Pictures.file(this, id) ?: return
         mainScope.launch {
             val copy = withContext(Dispatchers.IO) {
@@ -4320,6 +4391,9 @@ class MainActivity : AppCompatActivity() {
 
         /** A picture as the page script writes it, with the size at the end. */
         val PAGE_PICTURE = Regex("!\\[([^\\]\\n]*)]\\(lime:(\\d+)( \"\\d+x\\d+\")?\\)")
+        val IN_PICTURE = Regex("\\(pic:([0-9a-f]{40})")
+        /** The longer side of the copies that the sites show inside their chats. */
+        const val SMALL_PICTURE = 1100
         val IN_VIDEO = Regex("\\(vid:([0-9a-f]{40})")
         /** A file that is still at the AI, and any file. The name is written like in a page. */
         val PAGE_FILE = Regex("<LimeFile name=\"([^\"\\n]*)\"/>")

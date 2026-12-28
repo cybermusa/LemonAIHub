@@ -55,6 +55,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Open and View on a card now open the app, page or browser of the AI right away. The chat on its site stays covered until then, and nobody has to look for the button there."
+          body: "Pictures come in their full size more often: the app now also looks in the big view, in small menus and behind the address of a small copy. Saving a small picture from an older answer first looks for the original at its AI."
           files: release-apk/*.apk
           make_latest: true

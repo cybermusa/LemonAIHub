@@ -1552,6 +1552,20 @@ object JsOrchestratorEngine {
                         if (google) p.all.push(google[1] + '=s0' + (/\/(?:rd-)?gg(?:-dl)?\//.test(p.src) ? '?alr=yes' : ''), google[1] + '=s0', google[1] + '=s4096-rj');
                         const wide = (p.el.getAttribute('srcset') || '').split(/,\s+/).map(x => x.trim().split(/\s+/)).filter(x => x[1]).sort((a, b) => parseFloat(b[1]) - parseFloat(a[1]))[0];
                         if (wide) p.all.push(new URL(wide[0], location.href).href);
+                        const sources = p.el.parentElement && p.el.parentElement.tagName === 'PICTURE' ? Array.from(p.el.parentElement.querySelectorAll('source[srcset]')) : [];
+                        for (const s of sources) { const top = s.srcset.split(/,\s+/).map(x => x.trim().split(/\s+/)).sort((a, b) => parseFloat(b[1] || 1) - parseFloat(a[1] || 1))[0]; if (top && top[0]) p.all.push(new URL(top[0], location.href).href); }
+                        // Many sites write the size they want into the address.
+                        try {
+                            const u = new URL(p.src, location.href), q = u.searchParams;
+                            const inner = q.get('url') || q.get('src') || q.get('image') || (u.pathname.match(/\/cdn-cgi\/image\/[^/]+\/(.+)$/) || [])[1];
+                            if (inner && /^(?:https:\/\/|\/)\S+$/.test(inner) && /^https?:/.test(u.protocol)) p.all.push(new URL(inner, u).href);
+                            if (/^https?:/.test(u.protocol) && !Array.from(q.keys()).some(k => /^(?:sig|signature|token|oh|oe|hash|hmac|s|policy|expires|key-pair-id|x-amz-.*|x-goog-.*|se|sv)$/i.test(k))) {
+                                const was = u.href;
+                                for (const k of Array.from(q.keys())) if (/^(?:w|width|h|height|size|q|quality|resize|fit|dpr|crop|auto|tr)$/i.test(k)) q.delete(k);
+                                u.pathname = u.pathname.replace(/-\d{2,4}x\d{2,4}(?=\.(?:jpe?g|png|webp)$)/i, '').replace(/\/thumb(\/.+\.(?:jpe?g|png|webp))\/\d+px-[^/]+$/i, '$1');
+                                if (u.href !== was) p.all.push(u.href);
+                            }
+                        } catch (e) {}
                         const link = p.el.closest('a[href]');
                         if (link && /\.(?:png|jpe?g|webp)(?:$|\?)/i.test(link.href)) p.all.push(link.href);
                     }
@@ -1580,6 +1594,10 @@ object JsOrchestratorEngine {
                         best = blob; side = Math.max(w, h); most = w * h;
                         return true;
                     };
+                    const nw = () => p.el.naturalWidth || 0, nh = () => p.el.naturalHeight || 0;
+                    const small = () => Math.max(side, nw(), nh()) <= 1100;
+                    // How many points the biggest copy has that the page has shown, also when it may not be read here.
+                    let known = nw() * nh();
                     const get = async src => {
                         let at = src;
                         for (let hop = 0; hop < 6; hop++) {
@@ -1601,7 +1619,7 @@ object JsOrchestratorEngine {
                     // ChatGPT has small copies in some places. The number of the file leads to the original.
                     const original = async () => {
                         const id = (p.src.match(/[?&]id=(file[-_][\w-]+)/) || [])[1];
-                        if (!id || !/thumbnail/i.test(p.src) || !/(^|\.)chatgpt\.com$/.test(location.hostname)) return [];
+                        if (!id || (!/thumbnail/i.test(p.src) && !small()) || !/(^|\.)chatgpt\.com$/.test(location.hostname)) return [];
                         try {
                             const me = await (await fetch('/api/auth/session', { credentials: 'include' })).json();
                             const o = await (await fetch('/backend-api/files/download/' + id + '?inline=true', { credentials: 'include', headers: { Authorization: 'Bearer ' + me.accessToken } })).json();
@@ -1610,15 +1628,20 @@ object JsOrchestratorEngine {
                     };
                     // The same file in another size, from the data that the page keeps next to the picture.
                     const twins = () => {
+                        const telling = /full|orig|large|big|high|hd|hi_?res|max|download|source|raw|native/i;
                         const file = u => { try { return new URL(u).pathname.split('/').pop(); } catch (e) { return ''; } };
                         const mine = file(p.src), found = new Set(), seen = new Set(); let steps = 0;
-                        if (!/^https:/.test(p.src) || mine.length < 12) return [];
+                        if (!/^(?:https|blob):/.test(p.src)) return [];
+                        const image = u => typeof u === 'string' && /^https:/.test(u) && u.length < 4000 && u !== p.src && !/\.(?:mp4|webm|mov|m3u8|js|css|html?)(?:$|[?#])/i.test(u);
                         const walk = (o, depth) => {
                             if (steps++ > 4000 || !o) return;
-                            if (typeof o === 'string') { if (/^https:/.test(o) && o.length < 4000 && o !== p.src && file(o) === mine) found.add(o); return; }
+                            if (typeof o === 'string') { if (/^https:/.test(o) && o.length < 4000 && o !== p.src && mine.length >= 12 && file(o) === mine) found.add(o); return; }
                             if (typeof o !== 'object' || depth > 7 || seen.has(o) || o.nodeType || o === window) return;
                             seen.add(o);
-                            for (const k of Object.keys(o).slice(0, 80)) { if (!/^(_owner|_store|return|child|sibling|stateNode|alternate|ref)$/.test(k)) try { walk(o[k], depth + 1); } catch (e) {} }
+                            const keys = Object.keys(o).slice(0, 80);
+                            // Next to the address of the small copy there can be one that says that it is the big one.
+                            if (!Array.isArray(o)) try { if (keys.some(k => o[k] === p.src)) for (const k of keys) if (telling.test(k) && image(o[k])) found.add(o[k]); } catch (e) {}
+                            for (const k of keys) { if (!/^(_owner|_store|return|child|sibling|stateNode|alternate|ref)$/.test(k)) try { walk(o[k], depth + 1); } catch (e) {} }
                         };
                         const key = Object.keys(p.el).find(k => /^__react(?:Fiber|InternalInstance)\$/.test(k));
                         for (let f = key ? p.el[key] : null, i = 0; f && i < 20; i++, f = f.return) walk(f.memoizedProps, 0);
@@ -1634,25 +1657,43 @@ object JsOrchestratorEngine {
                             return most > before ? 'DONE' : f.url ? 'SOON' : '';
                         }, 36);
                     };
-                    const askPage = async el => {
-                        for (let e = el.parentElement, i = 0; e && e !== document.body && i < 10; i++, e = e.parentElement) {
+                    const askPage = async (el, lookOnly) => {
+                        const r = el.getBoundingClientRect();
+                        if (!lookOnly) for (let e = el.parentElement, i = 0; e && e !== document.body && i < 10; i++, e = e.parentElement) {
                             if (Array.from(e.querySelectorAll('img')).filter(x => x.getBoundingClientRect().width >= 80).length > 1 || (e.innerText || '').length > 400) break;
                             const b = downloads(e)[0];
                             if (b) return press(b);
                         }
-                        // The button can be in the big view of the picture.
-                        if (el.closest('a[href]')) return;
-                        const known = new Set(downloads(document)), place = location.href;
-                        const boxes = new Set(document.querySelectorAll('[role="dialog"],dialog'));
+                        // The button, or the picture in full size, can be in the big view.
+                        if (el.closest('a[href]') || !lookOnly && r.width < 100) return;
+                        const old = new Set(downloads(document)), place = location.href;
+                        const boxes = new Set(document.querySelectorAll('[role="dialog"],dialog')), buttons = new Set(document.querySelectorAll('button,[role="button"],a')), images = new Map(Array.from(document.images).map(i => [i, i.currentSrc]));
+                        const ratio = nw() && nh() ? nw() / nh() : r.width / r.height;
                         el.click();
-                        let b = null;
-                        for (let i = 0; i < 15 && !b; i++) { await wait(200); b = downloads(document).find(x => !known.has(x)); }
-                        if (b) await press(b);
+                        const isNew = b => !buttons.has(b) && b.getBoundingClientRect().width > 0;
+                        const plain = b => /^\W*(?:save|download|export)\W*$/i.test(b.innerText || '') || /^\W*(?:save|download|export)\W*$/i.test(b.getAttribute('aria-label') || '');
+                        const button = () => downloads(document).find(x => !old.has(x)) || Array.from(document.querySelectorAll('button,[role="button"],a')).find(x => isNew(x) && plain(x));
+                        const bigger = () => Array.from(document.images).filter(i => i !== el && (!images.has(i) || images.get(i) !== i.currentSrc) && i.naturalWidth * i.naturalHeight > Math.max(most, nw() * nh()) * 1.05 && Math.abs(i.naturalWidth / i.naturalHeight / ratio - 1) < 0.03).sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight)[0];
+                        let b = null, img = null;
+                        // The big one comes a moment after the view.
+                        for (let i = 0; i < 25; i++) { await wait(200); b = b || button(); img = bigger() || img; if (img && Math.max(img.naturalWidth, img.naturalHeight) > 1100) break; if (b && i > 7) break; if (i > 12 && !b && !img && document.querySelectorAll('[role="dialog"],dialog').length === boxes.size && !Array.from(document.images).some(x => !images.has(x))) break; }
+                        if (img) {
+                            known = Math.max(known, img.naturalWidth * img.naturalHeight);
+                            const src = img.currentSrc || img.src;
+                            if (/^https:/.test(src)) p.all.unshift(src);
+                            await keep(await get(src));
+                        }
+                        if (!lookOnly && side <= 1100 && !(img && Math.max(img.naturalWidth, img.naturalHeight) > 1100)) {
+                            // Some views have it in a small menu.
+                            const more = b ? null : Array.from(document.querySelectorAll('button,[role="button"]')).find(x => isNew(x) && (/\b(?:more|options|menu|actions)\b/i.test(label(x)) || x.getAttribute('aria-haspopup') === 'menu'));
+                            if (more) { more.click(); for (let i = 0; i < 8 && !b; i++) { await wait(200); b = button() || Array.from(document.querySelectorAll('[role="menuitem"]')).find(plain); } }
+                            if (b) await press(b);
+                        }
                         const box = Array.from(document.querySelectorAll('[role="dialog"],dialog')).filter(d => !boxes.has(d)).pop();
                         const close = box && Array.from(box.querySelectorAll('button,[role="button"]')).find(x => /\b(close|back|dismiss)\b/i.test(label(x)));
                         if (close) close.click();
                         await wait(300);
-                        if (box ? box.isConnected : b) (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+                        if (box ? box.isConnected : b || img) (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
                         if (location.href !== place) history.back();
                     };
                     (async () => {
@@ -1672,18 +1713,22 @@ object JsOrchestratorEngine {
                         }
                         if (p.src) {
                             p.all = Array.from(new Set((await original()).concat(p.all, twins(), p.src)));
-                            for (const src of p.all.slice(0, 7)) await keep(await get(src));
+                            for (const src of p.all.slice(0, 9)) { await keep(await get(src)); if (side > 1600) break; }
                             // Gemini and Muse show a copy of about 1000 pixels and give the original only to their own button.
-                            const small = side <= 1100 && side <= Math.max(el.naturalWidth || 0, el.naturalHeight || 0);
-                            if (best && small && el.isConnected && r.width >= 150 && !/(^|\.)(chatgpt\.com|openai\.com|claude\.ai)$/.test(location.hostname)) try { await askPage(el); } catch (e) {}
-                            p.full = side > 1100 || side > Math.max(el.naturalWidth || 0, el.naturalHeight || 0) || !p.all.some(u => /^https:/.test(u));
+                            // Some pages may not read their own pictures, and the phone can. It has to know the address then.
+                            const others = /(^|\.)(chatgpt\.com|openai\.com|claude\.ai)$/.test(location.hostname);
+                            // There only a really small copy is worth a look at the big view.
+                            if (small() && side <= Math.max(nw(), nh()) && el.isConnected && r.width >= 150 && !(others && Math.max(side, nw(), nh()) >= 1000)) try { await askPage(el, others); } catch (e) {}
+                            p.want = known;
+                            p.shape = nw() && nh() ? nw() / nh() : 0;
+                            p.full = Boolean(best) && most >= known * 0.95 && (side > 1100 || side > Math.max(nw(), nh()) || !p.all.some(u => /^https:/.test(u)));
                             if (best) return await read(best);
                         }
                         if (tag !== 'IMG') throw 0;
                         return draw(el, el.naturalWidth || r.width * 2, el.naturalHeight || r.height * 2, '');
                     })().then(d => { p.data = d; p.state = d ? 'OK' : 'FAILED'; }, () => { p.state = 'FAILED'; });
                 }
-                return JSON.stringify({ state: p.state, size: (p.data || '').length, full: Boolean(p.full), all: (p.all || []).filter(u => /^https:/.test(u)) });
+                return JSON.stringify({ state: p.state, size: (p.data || '').length, full: Boolean(p.full), want: p.want || 0, shape: p.shape || 0, all: (p.all || []).filter(u => /^https:/.test(u)) });
             })();
         """.trimIndent()
     }
