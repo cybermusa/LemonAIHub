@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cybermusa/LemonAIHub/releases/latest"><img src="https://img.shields.io/badge/Download-LimeAI-B5D66B?style=for-the-badge&logo=android&logoColor=black" alt="Download LimeAI"></a>
+  <a href="https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI.apk"><img src="https://img.shields.io/badge/Download-LimeAI-B5D66B?style=for-the-badge&logo=android&logoColor=black" alt="Download LimeAI"></a>
   &nbsp;
   <a href="https://github.com/cybermusa/LemonAIHub/releases/latest"><img src="https://img.shields.io/github/v/release/cybermusa/LemonAIHub?style=for-the-badge&label=Version&color=171816" alt="Latest version"></a>
   &nbsp;
@@ -50,7 +50,7 @@ The order stays for the rest of the chat until you say it differently.
 
 ## Get started
 
-1. Open the **[latest release](https://github.com/cybermusa/LemonAIHub/releases/latest)** on your phone and tap the file that ends in `.apk`. Allow installing from your browser if Android asks.
+1. **[Download LimeAI.apk](https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI.apk)** on your phone and open it to install. Allow installing from your browser if Android asks.
 2. Open LimeAI, then **AI accounts** in the side menu, and sign in to the ones you use. One is enough to start.
 3. Write a message. Tap the name at the top to choose one AI or **Team**.
 
