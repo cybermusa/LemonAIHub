@@ -32,17 +32,13 @@ object Crew {
         "Ask for at most $MAX_NEEDS things, and for nothing that code can draw well."
     const val HOW_TO_END = "\nWrite $END alone on the very last line of your answer, so that it is clear that nothing is missing."
 
-    private const val VOICE = "If the user sent a voiceover, an SRT file or times, every scene and every word on the screen follows those exact times, and no word is seen before it is spoken. "
-    private const val PLAN = "You are the director of a professional motion graphics video. Plan all of it: the size and the length, the style with exact colours and fonts, " +
-        "and for every scene its start and end in seconds, what is seen, how each thing moves and with what easing, the exact words on the screen, and how it goes over to the next scene. " + VOICE +
-        "Plan it so well that another AI can write the code without a question. Ask for every picture that the video needs, all in one style. Write no code yourself. The user sees your plan before the work goes on."
-    private const val CODE = "Write the complete code of the video as one HTML page with everything in it, exactly as planned and at a professional level: rich layers, smooth easing, light, depth and exact timing. " + VOICE +
-        "Draw every moment from one time only: window.duration is the length in seconds, and window.renderAt(seconds) draws the picture of that moment, always the same for the same time, without timers or CSS animations that run by themselves. " +
-        "The page plays by itself with requestAnimationFrame and fits the screen. Use the pictures by their exact file names, as files beside the page, and wait until they are loaded."
-    private const val CHECK = "Check whether every scene of the plan is there with its times, words, pictures and movements, whether it looks professional, and whether the code runs without a mistake. Name only what really has to change."
-
     /** What an AI has to know for its part in a motion graphics video. */
-    fun videoBrief(step: TeamOrder.Step, first: Boolean): String = if (step.checks) CHECK else if (first) PLAN else CODE
+    fun videoBrief(step: TeamOrder.Step, first: Boolean, page: String?): String = when {
+        step.checks -> Film.CHECK
+        first -> Film.PLAN
+        page == null -> Film.CODE
+        else -> if (Film.missing(page).isEmpty()) Film.CHANGE else Film.SCENES
+    }
 
     /** These steps make a motion graphics video, whoever does them. */
     fun isVideoTeam(plan: List<TeamOrder.Step>) = plan.size > 1 && !plan[1].checks && plan.any { motion.containsMatchIn(nfc(it.part)) }
@@ -185,7 +181,7 @@ object Crew {
         return words.size in 1..10 && words.all { it in yesWords }
     }
 
-    private val motion = Regex(nfc("motion\\s*-?\\s*(?:graphics?|video)|graphics?\\s*-?\\s*motion|(?:animated|animation|explainer)\\s+video|মোশন|গ্রাফিক্স?\\s*(?:মোশন|ভিডিও)|(?:অ্যানিমেশন|এনিমেশন|অ্যানিমেটেড|এনিমেটেড)\\s*ভিডিও"), RegexOption.IGNORE_CASE)
+    private val motion = Regex(nfc("motion\\s*-?\\s*(?:graphics?|video)|graphics?\\s*-?\\s*motion|(?:animated|animation|explainer|saas|promo)\\s+video|মোশন|(?:সাস|প্রোমো)\\s*ভিডিও|গ্রাফিক্স?\\s*(?:মোশন|ভিডিও)|(?:অ্যানিমেশন|এনিমেশন|অ্যানিমেটেড|এনিমেটেড)\\s*ভিডিও"), RegexOption.IGNORE_CASE)
     private val making = Regex(nfc("\\b(?:make|create|build|produce|generate|render|need|want|banao|baniye|banai|koro)\\b|বানা|বানি|তৈরি|তৈরী|লাগবে|চাই|করে\\s*দ|করো"), RegexOption.IGNORE_CASE)
     private val aboutOnly = Regex(nfc("\\b(?:what is|how (?:do|to|can)|difference|ideas? for|script only|title|caption)\\b|কী\\s*$|কি\\s*\\?|কীভাবে|কিভাবে|আইডিয়া|শুধু\\s*স্ক্রিপ্ট"), RegexOption.IGNORE_CASE)
 

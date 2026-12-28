@@ -62,7 +62,7 @@ object Preview {
 
     private fun html(body: String, others: List<MarkdownText.Code>): String {
         fun find(address: String, vararg langs: String): String? {
-            if ("//" in address || address.startsWith("data:")) return null
+            if ("//" in address || address.startsWith("data:") || address.endsWith(Film.KIT)) return null
             val name = address.substringBefore('?').substringAfterLast('/')
             val named = others.filter { it.fileName?.substringAfterLast('/') == name }
             val nameless = others.filter { it.fileName == null && it.lang in langs }

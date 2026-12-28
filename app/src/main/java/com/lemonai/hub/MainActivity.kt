@@ -211,6 +211,8 @@ class MainActivity : AppCompatActivity() {
         var skipped = false
         /** Problems that another AI makes good are not reported. */
         var mutes = 0
+        /** Shows work that is done in pieces, as far as it is, so that nothing of it can get lost. */
+        var keep: ((String) -> Unit)? = null
         /** The AIs that can write nothing more today, and those that could not help another one. */
         val limited = mutableSetOf<Int>()
         val noHelp = mutableSetOf<Int>()
@@ -2065,7 +2067,7 @@ class MainActivity : AppCompatActivity() {
 
     /** What a page of this chat can use beside it: the files of the user and what the AIs made for each other. */
     private fun teamFiles(chat: ChatSession): Map<String, File> {
-        val out = linkedMapOf<String, File>()
+        val out = linkedMapOf(Film.KIT to motionKit)
         // Only on the main thread, because the list of messages changes there.
         for (m in chat.messages) {
             if (m.isUser) MarkdownText.parse(m.media).forEach { s -> if (s is MarkdownText.Attachment) Files.file(this, s.id)?.let { out[s.name] = it } }
@@ -2074,6 +2076,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return out
+    }
+
+    /** The motion kit as a file. Each version of the app writes its own once. */
+    private val motionKit by lazy {
+        File(filesDir, "kit-${BuildConfig.VERSION_CODE}/${Film.KIT}").also { f ->
+            if (f.length() > 0) return@also
+            filesDir.listFiles { d -> d.name.startsWith("kit-") }?.forEach { it.deleteRecursively() }
+            f.parentFile?.mkdirs()
+            assets.open(Film.KIT).use { from -> f.outputStream().use { from.copyTo(it) } }
+        }
     }
 
     /** The chat up to now as text, or as a file on the page when it is long. */
@@ -2110,11 +2122,11 @@ class MainActivity : AppCompatActivity() {
                     append(" Your whole answer goes to $other by itself right after this. So write out in full what $other needs, and do not ask the user to copy or open anything.")
                 }
                 if (at > 0 && !step.checks) append(" Use what the others wrote below. A prompt that was written for you is your task: carry it out now and give the user the result.")
-                if (isVideo(plan)) append("\n").append(Crew.videoBrief(step, at == 0))
+                if (isVideo(plan)) append("\n").append(Crew.videoBrief(step, at == 0, filmHere()))
                 if (step.checks && maker >= 0) {
                     append("\nYou look at the work of ${engines[maker].name}. If something in it has to be fixed, start your answer with $NEEDS_FIX and list every fix. ")
                     append("${engines[maker].name} then fixes it and you look again. If all is well, leave that word out and tell the user your result.")
-                } else append(Crew.HOW_TO_ASK)
+                } else if (at == 0 || !isVideo(plan) || filmHere() == null) append(Crew.HOW_TO_ASK)
             } else append("You are ").append(name).append(". Other AIs answered in this chat before you.")
             append("\nAnswer in the language of the user.")
             if (plan.size > 1) append(Crew.HOW_TO_END)
@@ -2134,7 +2146,9 @@ class MainActivity : AppCompatActivity() {
         settings.setTrouble(engine, "")
         setEngineState(engine, engineStates[engine])
         val files = teamFiles(thisChat)
-        val zip = withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, thisChat.title, files) }
+        // A video that has only its first scene is no finished work to keep as a file.
+        val part = Film.pageIn(reply)?.let(Film::missing).orEmpty().isNotEmpty()
+        val zip = if (part) null else withContext(Dispatchers.IO) { ZipPackager.packageResponseToZip(this@MainActivity, reply, thisChat.title, files) }
         addAnswer(reply, zip, who, details, engine)
     }
 
@@ -2169,10 +2183,10 @@ class MainActivity : AppCompatActivity() {
      * Has a part of the work done. When the AI reaches its limit in the middle, another one goes on
      * from there with everything that exists already. [avoid] is not asked to stand in, and [open] is
      * unfinished work from before. [send] gets what the AI has to know to go on, and whether the
-     * unfinished work is its own.
+     * unfinished work is its own. Work in [pieces] is always whole as far as it goes.
      */
     private suspend fun getDone(
-        first: Int, part: String, next: String, canSkip: Boolean, avoid: Int = -1, open: ChatMessage? = null, send: suspend (engine: Int, goOn: String, own: Boolean) -> String?
+        first: Int, part: String, next: String, canSkip: Boolean, avoid: Int = -1, open: ChatMessage? = null, pieces: Boolean = false, send: suspend (engine: Int, goOn: String, own: Boolean) -> String?
     ): Done? {
         val run = work ?: return null
         var engine = first
@@ -2198,10 +2212,19 @@ class MainActivity : AppCompatActivity() {
             run.skipped = false
             run.mutes = Run.LIMITS
             val own = unfinished?.engine == engine
+            if (pieces) run.keep = { text ->
+                left = text
+                names += engines[engine].name
+                val now = ChatMessage(isUser = false, senderLabel = "Answer", text = text, summary = names.joinToString(" and ") + UNFINISHED, details = part, engine = engine)
+                unfinished?.let(::drop)
+                unfinished = now
+                addMessage(now)
+            }
             val reply = try {
                 send(engine, if (left.isEmpty()) "" else Crew.goOn(if (own) "" else engines[unfinished?.engine ?: first].name, left), own)
             } finally {
                 run.mutes = 0
+                run.keep = null
             }
             val limited = "limit" in run.problem ||
                 (reply != null && !run.skipped && !Crew.isWhole(reply) && ASK !in reply && diagnoseEngine(engine).rateLimited)
@@ -2211,10 +2234,10 @@ class MainActivity : AppCompatActivity() {
                 unfinished?.let(::drop)
                 live = steps
                 names += engines[engine].name
-                return Done(engine, if (left.isEmpty()) Crew.withoutEnd(reply) else Crew.join(left, Crew.withoutEnd(reply)), names.joinToString(" and "))
+                return Done(engine, if (left.isEmpty() || pieces) Crew.withoutEnd(reply) else Crew.join(left, Crew.withoutEnd(reply)), names.joinToString(" and "))
             }
             val thought = live?.takeIf { it.engine == engine }
-            val use = Crew.usable(reply ?: thought?.let { withoutPictures(liveText(it)) }.orEmpty())
+            val use = if (pieces) "" else Crew.usable(reply ?: thought?.let { withoutPictures(liveText(it)) }.orEmpty())
             if (use.isNotEmpty()) {
                 left = if (left.isEmpty()) use else Crew.join(left, use)
                 names += engines[engine].name
@@ -2228,9 +2251,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A message about work that this AI knows. One that stands in for it reads the chat first. */
-    private suspend fun tellAbout(engine: Int, knows: Int, text: String, goOn: String, own: Boolean): String? {
+    private suspend fun tellAbout(engine: Int, knows: Int, text: String, goOn: String, own: Boolean, files: List<StagedAttachment> = emptyList()): String? {
         if (own) return goOnWithOwn(engine, goOn)
-        val passed = if (engine == knows) emptyList() else filesFor(engine, checks = true)
+        val passed = (if (engine == knows) emptyList() else filesFor(engine, checks = true)) + files
         if (!attachFiles(engine, passed)) return null
         val before = if (engine == knows) "" else "Several AIs work in this chat. You are ${engines[engine].name} and stand in for ${engines[knows].name}, which cannot go on.\n\nThe chat before your turn:\n\n${chatFor(engine)}\n\n"
         return sendAndWaitForReply(engine, before + goOn.trim().let { if (it.isEmpty()) "" else "$it\n\n" } + text)
@@ -2283,6 +2306,106 @@ class MainActivity : AppCompatActivity() {
             if (!isThere(need, thisChat)) addStatus(if (skipped) "${need.name} was skipped." else "No AI could make ${need.name}, so the work goes on without it.")
         }
     }
+
+    // ---------------------------------------------------------------- a video that is made scene by scene
+
+    /** The newest page of the video in this chat, finished or not. A page from before the newest plan belongs to another video. */
+    private fun filmHere(): String? {
+        for (m in thisChat.messages.asReversed()) {
+            if (m.isUser || m.isStatus || m.helps) continue
+            Film.pageIn(m.text)?.let { return it }
+            if (Crew.PLAN_QUESTION in m.text) return null
+        }
+        return null
+    }
+
+    /** A video that was written without the motion kit. */
+    private fun pageOfVideo(): String? = thisChat.messages.asReversed().firstNotNullOfOrNull { m ->
+        if (m.isUser || m.isStatus || m.helps) null else MarkdownText.parse(m.text).filterIsInstance<MarkdownText.Code>().lastOrNull { "renderAt" in it.body && Preview.kindOf(it) == Preview.Kind.HTML }?.let(Preview::page)
+    }
+
+    /** Runs the video behind the chat. With [pictures] it also makes sheets with pictures of the scenes in [only], or of all. */
+    private suspend fun screen(page: String, pictures: Boolean, only: Set<String> = emptySet()): Screening.Result? {
+        setStepNote("Watching the video")
+        val folder = if (pictures) workFile("scenes").also { it.deleteRecursively() } else null
+        return try {
+            Screening(this, binding.webViewContainer, teamFiles(thisChat)).run(page, folder, only)
+        } finally {
+            setStepNote("")
+        }
+    }
+
+    /** For a check: what is wrong as far as the app can tell, with pictures of the scenes. */
+    private suspend fun watch(page: String, only: Set<String> = emptySet()): Screening.Result {
+        val missing = Film.missing(page).map { "The scene \"${it.name}\", ${it.times}, is missing. It has to be written as the plan has it." }
+        val seen = screen(page, pictures = true, only)
+        return Screening.Result(missing + (seen?.problems ?: listOf("The page of the video does not run.")), seen?.sheets.orEmpty())
+    }
+
+    private fun sheetsOf(seen: Screening.Result?) = seen?.sheets.orEmpty().map { StagedAttachment(Uri.fromFile(it), it.name, "image/jpeg") }
+
+    /**
+     * Writes the scenes that are missing, one message each, or changes a complete video. Every scene
+     * runs once before the next one, and its maker corrects it when something is wrong. [first] makes the
+     * message with everything that the AI has to know. Returns null when the AI cannot go on.
+     */
+    private suspend fun makeFilm(engine: Int, next: String, canSkip: Boolean, first: suspend (more: String) -> String?): String? {
+        val run = work ?: return null
+        var page = filmHere() ?: return null
+        val all = Film.planned(page)
+        val todo = Film.missing(page)
+        if (todo.isEmpty()) {
+            val reply = first("") ?: return null
+            val scripts = Film.scriptsIn(reply)
+            // An answer without a change can be a question or an explanation.
+            return if (scripts.isEmpty()) reply else Film.message(Film.put(page, scripts), Film.wordsOf(reply)) + "\n\n${Crew.END}"
+        }
+        var known = screen(page, pictures = false)?.problems.orEmpty().toSet()
+        for ((i, scene) in todo.withIndex()) {
+            val at = all.indexOf(scene) + 1
+            fun begin() = beginLive(engine, "Scene $at of ${all.size}" + if (next.isEmpty()) "" else ". $next", canSkip)
+            begin()
+            var reply = (if (i == 0) first(Film.firstOrder(scene)) else sendAndWaitForReply(engine, Film.nextOrder(scene, at, at == all.size))) ?: return null
+            var scripts = Film.scriptsIn(reply)
+            if (scripts.isEmpty() && !run.skipped) {
+                if (diagnoseEngine(engine).rateLimited) {
+                    run.problem = "message limit"
+                    return null
+                }
+                begin()
+                reply = sendAndWaitForReply(engine, Film.again(scene, at)) ?: return null
+                scripts = Film.scriptsIn(reply)
+            }
+            if (scripts.isNotEmpty()) {
+                var better = Film.put(page, scripts)
+                var problems = if (run.skipped) emptyList() else screen(better, pictures = false)?.problems.orEmpty()
+                val new = problems.filter { it !in known && isAbout(it, scene, all) }
+                if (new.isNotEmpty()) {
+                    // What is there is good enough to keep, should the correction not come.
+                    run.keep?.invoke(Film.message(better))
+                    begin()
+                    val fixed = Film.scriptsIn(sendAndWaitForReply(engine, Film.repair(scene, at, new)) ?: return null)
+                    if (fixed.isNotEmpty()) {
+                        val second = Film.put(better, fixed)
+                        val left = screen(second, pictures = false)?.problems
+                        if (left == null || left.size <= problems.size) {
+                            better = second
+                            problems = left.orEmpty()
+                        }
+                    }
+                }
+                page = better
+                known = problems.toSet()
+                run.keep?.invoke(Film.message(page))
+            }
+            if (run.skipped) break
+        }
+        return Film.message(page) + "\n\n${Crew.END}"
+    }
+
+    /** Later scenes are not there yet, so what the kit says about the gap after this one is no mistake. */
+    private fun isAbout(problem: String, scene: Film.Scene, all: List<Film.Scene>) =
+        if (problem.startsWith("Scene ")) problem.startsWith("Scene ${scene.name}:") || problem.startsWith("Scene ${scene.name} ") else !problem.startsWith("Nothing is shown") || all.last() == scene
 
     /** The ZIP of an answer was made before the pictures were there. */
     private suspend fun packAgain() {
@@ -2368,13 +2491,21 @@ class MainActivity : AppCompatActivity() {
             if (at < first) continue
             beginLive(step.engine, whoIsNext(plan, at), canSkip = at < plan.lastIndex)
             val asked = at == first && open == null && agreed == null && canWork(step.engine) && pageAsks(step.engine)
-            val done = getDone(step.engine, step.part, whoIsNext(plan, at), at < plan.lastIndex, if (step.checks) maker else -1, open.takeIf { at == first }) { engine, goOn, own ->
+            val filming = !asked && !step.checks && at > 0 && isVideo(plan) && filmHere() != null
+            val seen = if (step.checks && isVideo(plan)) (filmHere() ?: pageOfVideo())?.let { watch(it) } else null
+            val done = getDone(step.engine, step.part, whoIsNext(plan, at), at < plan.lastIndex, if (step.checks) maker else -1, open.takeIf { at == first }, pieces = filming) { engine, goOn, own ->
+                if (filming) return@getDone makeFilm(engine, whoIsNext(plan, at), at < plan.lastIndex) { more ->
+                    val news = projectNews(engine)
+                    val passed = filesFor(engine, checks = false)
+                    if (!attachFiles(engine, news.files + passed + files, github?.project)) return@makeFilm null
+                    sendAndWaitForReply(engine, partRequest(plan, at, engine, userPrompt + news.note, maker, github, passed, more))?.also { projectSeenBy(engine) }
+                }
                 if (own) return@getDone goOnWithOwn(engine, goOn)
                 val answering = asked && engine == step.engine
                 val news = if (answering) ProjectNews() else projectNews(engine)
-                val passed = if (answering) emptyList() else filesFor(engine, step.checks)
+                val passed = if (answering) emptyList() else filesFor(engine, step.checks) + sheetsOf(seen)
                 if (!attachFiles(engine, news.files + passed + files, github?.project.takeUnless { answering }, prepare = !answering)) return@getDone null
-                val request = if (answering) userPrompt else partRequest(plan, at, engine, userPrompt + news.note, maker, github, passed, goOn)
+                val request = if (answering) userPrompt else partRequest(plan, at, engine, userPrompt + news.note, maker, github, passed, (seen?.let { Film.seen(it.problems, it.sheets.size) }.orEmpty()) + goOn)
                 val reply = sendAndWaitForReply(engine, request) ?: return@getDone null
                 if (!answering) projectSeenBy(engine)
                 if (engine != EngineConfigStore.IDX_GEMINI) return@getDone reply
@@ -2429,15 +2560,17 @@ class MainActivity : AppCompatActivity() {
             while (needsFix(verdict) && round <= MAX_ROUNDS) {
                 val name = engines[engine].name
                 val makerNow = maker
+                val film = if (isVideo(plan)) filmHere() else null
                 val fixed = getDone(maker, "", "Fixing, round $round. $name checks it again afterwards.", canSkip = true, avoid = engine) { who, goOn, own ->
                     tellAbout(
                         who, makerNow,
-                        "$name checked ${if (who == makerNow) "your work" else "the work"} and found this:\n\n${MarkdownText.readable(verdict)}\n\nFix every point and send the finished work again. " +
-                            "Send every changed file in full, in the same form as before. Answer in the language of the user.${Crew.HOW_TO_END}\n[Fix-Round-$round]", goOn, own
+                        "$name checked ${if (who == makerNow) "your work" else "the work"} and found this:\n\n${MarkdownText.readable(verdict)}\n\n" +
+                            (if (film != null) Film.FIX else "Fix every point and send the finished work again. Send every changed file in full, in the same form as before. ") + "Answer in the language of the user.${Crew.HOW_TO_END}\n[Fix-Round-$round]", goOn, own
                     )
                 } ?: break
                 maker = fixed.engine
-                val work = Crew.tagged(fixed.text)
+                val scripts = if (film == null) emptyList() else Film.scriptsIn(fixed.text)
+                val work = if (film == null || scripts.isEmpty()) Crew.tagged(fixed.text) else Film.message(Film.put(film, scripts), Film.wordsOf(fixed.text))
                 answers += work
                 addPart(maker, work, "Round $round, after the check by $name", fixed.who)
                 val needs = Crew.needsIn(work)
@@ -2445,13 +2578,18 @@ class MainActivity : AppCompatActivity() {
                     gather(needs, maker)
                     packAgain()
                 }
+                val changed = scripts.flatMap(Film::made).toSet()
+                val now = if (isVideo(plan)) (filmHere() ?: pageOfVideo())?.let { watch(it, changed) } else null
+                val report = now?.let { Film.seen(it.problems, it.sheets.size) }.orEmpty() + if (changed.isEmpty() || now?.sheets.isNullOrEmpty()) "" else " They show the scenes that were changed: ${changed.joinToString(", ")}."
+                // The rest of a long page is as it was.
+                val news = if (scripts.isEmpty()) MarkdownText.readable(work) else scripts.joinToString("\n\n") { "```js\n$it\n```" }
                 val checker = engine
                 val makerName = engines[maker].name
                 val checked = getDone(checker, "", whoIsNext(plan, at), canSkip = true, avoid = maker) { who, goOn, own ->
                     tellAbout(
                         who, checker,
                         "$makerName fixed its work. Look at it again. If something still has to be fixed, start your answer with $NEEDS_FIX and list it. " +
-                            "If all is well, leave that word out and tell the user your result, in the language of the user.\n\n${MarkdownText.readable(work)}\n${Crew.HOW_TO_END}\n[Check-Round-$round]", goOn, own
+                            "If all is well, leave that word out and tell the user your result, in the language of the user.\n\n$news$report\n${Crew.HOW_TO_END}\n[Check-Round-$round]", goOn, own, sheetsOf(now)
                     )
                 } ?: break
                 verdict = Crew.tagged(checked.text)
@@ -3053,8 +3191,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        override fun saveCode(name: String, text: String) = use(name, text) { saveFile(it, name) }
-        override fun shareCode(name: String, text: String) = use(name, text) { share(it, Files.typeOf(name), name) }
+        override fun saveCode(name: String, text: String) = use(name, alone(text)) { saveFile(it, name) }
+        /** A page that leaves the app takes the motion kit along. */
+        private fun alone(text: String) = Film.alone(text) { motionKit.readText() }
+
+        override fun shareCode(name: String, text: String) = use(name, alone(text)) { share(it, Files.typeOf(name), name) }
 
         override fun pickFiles(callback: ValueCallback<Array<Uri>>): Boolean {
             pendingWebFileCallback?.onReceiveValue(null)
@@ -3076,7 +3217,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun fileFor(name: String): Pair<File, String>? {
             val file = previewFiles[name] ?: return null
-            return file to (if (Files.typeOf(name).startsWith("image/")) Pictures.typeOf(file) else Files.typeOf(name))
+            return file to Screening.typeOf(name, file)
         }
     }
 

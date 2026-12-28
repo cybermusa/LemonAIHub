@@ -34,6 +34,7 @@ import com.lemonai.hub.databinding.ItemBrowserBinding
 import com.lemonai.hub.databinding.ItemChatMessageBinding
 import com.lemonai.hub.databinding.ItemChoiceBinding
 import com.lemonai.hub.databinding.ItemCodeBlockBinding
+import com.lemonai.hub.databinding.ItemFilmBinding
 import com.lemonai.hub.databinding.ItemFileBinding
 import com.lemonai.hub.databinding.ItemLiveBinding
 import com.lemonai.hub.databinding.ItemProgressBinding
@@ -536,6 +537,13 @@ class ChatAdapter(
                     writing.writingText.addView(bodyText(ctx, segment.body, mono))
                     writing.btnCopyWriting.setOnClickListener { copy(ctx, segment.body) }
                     box.addView(writing.root)
+                } else if (Film.isFilm(segment.body)) {
+                    // Its code is behind "Play", because nobody wants to scroll through it.
+                    val film = ItemFilmBinding.inflate(inflater, box, false)
+                    film.tvFilmName.text = Preview.nameOf(segment).removeSuffix(".html").ifEmpty { "Video" }
+                    film.tvFilmFacts.text = Film.facts(segment.body)
+                    listOf(film.root, film.btnPlayFilm).forEach { it.setOnClickListener { onOpenCode(segment, emptyList()) } }
+                    box.addView(film.root)
                 } else {
                     val code = ItemCodeBlockBinding.inflate(inflater, box, false)
                     code.tvCodeName.text = segment.fileName ?: segment.lang.ifBlank { "Code" }

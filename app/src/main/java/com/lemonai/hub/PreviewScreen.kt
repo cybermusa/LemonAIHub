@@ -124,6 +124,7 @@ class PreviewScreen(
             useWideViewPort = true
             builtInZoomControls = true
             displayZoomControls = false
+            if (Film.KIT in code.body) textZoom = 100
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         host.watch(wv) { web === wv && (wv.wasTouched || making || SystemClock.elapsedRealtime() < madeUntil) }
