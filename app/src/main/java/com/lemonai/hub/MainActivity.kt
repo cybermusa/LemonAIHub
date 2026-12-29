@@ -2978,6 +2978,7 @@ class MainActivity : AppCompatActivity() {
             evalJs(wv, JsOrchestratorEngine.buildSendPromptJs(prompt, run))
             own.used = true
             var state = "RUNNING"
+            var left = false
             var nothing = 0
             for (tick in 0 until 600) {
                 delay(250)
@@ -2985,6 +2986,7 @@ class MainActivity : AppCompatActivity() {
                 nothing = if (o == null) nothing + 1 else 0
                 state = o?.optString("state") ?: if (nothing > 8) "LOST" else "RUNNING"
                 why = o?.optString("why").orEmpty()
+                left = left || o?.optBoolean("left") == true
                 if (state != "RUNNING") break
             }
             if (state == "SENT" || state == "UNSURE") {
@@ -2998,7 +3000,7 @@ class MainActivity : AppCompatActivity() {
                 if (readSnapshot(page, engine, anchor).asked > before.asked) return true
             }
             // The site can have it although it does not look like it. Sending it once more would be worse.
-            if (hasArrived(engine, anchor, before)) return true
+            if (hasArrived(engine, anchor, before, looks = if (left) 10 else 1)) return true
             // Attached files would be gone after a reload, so the user has to look.
             if (round == 1 || own.hasFiles) break
             load(own, own.web?.url?.takeIf { chatIdIn(engine, it) != null } ?: pageOf(engine))
@@ -3009,14 +3011,14 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
-    private suspend fun hasArrived(engine: Int, anchor: String, before: ResponseSnapshot): Boolean {
-        repeat(8) {
+    private suspend fun hasArrived(engine: Int, anchor: String, before: ResponseSnapshot, looks: Int): Boolean {
+        for (look in 1..looks) {
             val now = web(engine)?.let { readSnapshot(it, engine, anchor, before.asked) } ?: return false
             if (now.asked > before.asked || now.count > before.count || now.streaming) {
                 page(engine)?.hasFiles = false
                 return true
             }
-            delay(1000)
+            if (look < looks) delay(1000)
         }
         return false
     }

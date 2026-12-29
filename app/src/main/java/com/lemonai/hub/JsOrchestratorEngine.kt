@@ -1285,7 +1285,7 @@ object JsOrchestratorEngine {
                             t += 12000;
                         }
                         if (!gone) { job.why = pressed ? 'the button did nothing' : 'no button'; break; }
-                        left = true; carded = 0;
+                        left = job.left = true; carded = 0;
                         // Files that came along can take a while to arrive.
                         if (await until(() => mine() > mineFirst || shown() > before || (busy() && !wasBusy) || location.href !== url, 15000)) { job.state = 'SENT'; return; }
                         // Sent once more at most: it may have arrived without a trace.
