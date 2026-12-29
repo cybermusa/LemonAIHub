@@ -81,6 +81,9 @@
     return parts;
   };
 
+  const plain = t => String(t).replace(/[০-৯]/g, c => '০১২৩৪৫৬৭৮৯'.indexOf(c)), local = t => String(t).replace(/\d/g, n => '০১২৩৪৫৬৭৮৯'[n]);
+  const numberIn = t => /^([^\d]*)(\d[\d,]*)(\.\d+)?([^\d]*)$/.exec(plain(t));
+
   // ------------------------------------------------------------------ what a scene can do
   class Moment {
     constructor(scene, t) { this.scene = scene; this.t = t; this.length = scene.end - scene.start; this.p = clamp(t / this.length); this.width = film.width; this.height = film.height; this.root = scene.root; }
@@ -92,6 +95,7 @@
       if (!list.length) say('Scene ' + this.scene.name + ': nothing fits "' + what + '".');
       cache.set(what, list); return list;
     }
+    has(what) { return !!this.root.querySelector(what); }
     /** 0 before [at], 1 after [at] + [length], and the way between them in between. */
     at(at, length = .8, e = 'out') { return curve(e)(clamp((this.t - at) / Math.max(.001, length))); }
     to(what, o) {
@@ -130,7 +134,17 @@
     leave(what, o = {}) { return this.to(what, { at: o.at, for: o.for || .5, ease: o.ease || 'in', stagger: o.stagger, to: Object.assign({ opacity: 0, y: -40 }, o.to) }); }
     count(what, o) {
       const k = this.at(o.at || 0, o.for || 1.6, o.ease || 'out'), v = mix(o.from || 0, o.to, k), d = o.decimals || 0;
-      for (const el of this.all(what)) el.textContent = (o.prefix || '') + v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) + (o.suffix || '');
+      const text = v.toLocaleString(o.bn ? 'en-IN' : 'en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+      for (const el of this.all(what)) el.textContent = (o.prefix || '') + (o.bn ? local(text) : text) + (o.suffix || '');
+      return this;
+    }
+    /** Counts up to the number that stands there, whatever is around it. */
+    tally(what, o = {}) {
+      for (const el of this.all(what)) {
+        if (el.limeSays === undefined) el.limeSays = el.textContent;
+        const m = numberIn(el.limeSays);
+        if (m) this.count([el], { at: o.at, for: o.for || 1.7, bn: /[০-৯]/.test(el.limeSays), prefix: m[1], to: +(m[2].replace(/,/g, '') + (m[3] || '')), decimals: m[3] ? m[3].length - 1 : 0, suffix: m[4] });
+      }
       return this;
     }
     line(what, o = {}) {
@@ -192,8 +206,8 @@
         go('.a-row', { at: at + 1.1, for: .7, stagger: .1, from: { x: 44, opacity: 0 } });
         q('.l-stat strong,.a-big strong').forEach((el, i) => {
           if (el.limeSays === undefined) el.limeSays = el.textContent;
-          const m = /^([^\d]*)(\d[\d,]*)(\.\d+)?([^\d]*)$/.exec(el.limeSays);
-          if (m) this.count([el], { at: at + .8 + i * .1, for: 1.7, prefix: m[1], to: +(m[2].replace(/,/g, '') + (m[3] || '')), decimals: m[3] ? m[3].length - 1 : 0, suffix: m[4] });
+          const bn = /[০-৯]/.test(el.limeSays), m = numberIn(el.limeSays);
+          if (m) this.count([el], { bn, at: at + .8 + i * .1, for: 1.7, prefix: m[1], to: +(m[2].replace(/,/g, '') + (m[3] || '')), decimals: m[3] ? m[3].length - 1 : 0, suffix: m[4] });
         });
         if (q('.l-line').length) { this.line(q('.l-line'), { at: at + 1.2, for: 1.6 }); go('.l-area', { at: at + 1.9, for: 1, from: { opacity: 0 } }); go('.l-dot', { at: at + 2.6, for: .6, ease: 'spring', from: { scale: 0 } }); }
         go('.l-bar', { at: at + 1.2, for: .9, stagger: .07, from: { scaleY: 0 } });
@@ -239,6 +253,7 @@
     if (backdrop && b.glow.length) backdrop.style.background = b.glow.map((g, i) => { const w = 34 + 14 * random(i + 3); return 'radial-gradient(ellipse ' + w.toFixed(0) + '% ' + (w * 1.25).toFixed(0) + '% at ' + (50 + 42 * Math.sin(a * (.7 + .2 * i) + i * 2.1)).toFixed(2) + '% ' + (50 + 46 * Math.cos(a * (.6 + .15 * i) + i * 1.7)).toFixed(2) + '%, ' + g + ', transparent 100%)'; }).join(',');
     if (world && /grid|dots/.test(b.pattern)) world.style.backgroundPosition = (t * 9).toFixed(2) + 'px ' + (t * 6).toFixed(2) + 'px';
     if (world && b.pattern === 'beams') world.style.transform = 'rotate(' + (Math.sin(t * .22) * 5).toFixed(3) + 'deg)';
+    if (world && b.pattern === 'horizon') { const i = scenes.reduce((n, s, j) => t >= s.start ? j : n, 0), s = scenes[i], was = scenes[i - 1], k = was ? ease.inOut(clamp((t - s.start) / 1.1)) : 1, low = (s && s.calm ? k : 0) + (was && was.calm ? 1 - k : 0); world.style.transform = 'translateY(' + (low * 19).toFixed(2) + '%)'; }
     if (bar) bar.firstChild.style.width = (t / W.duration * 100).toFixed(2) + '%';
     return shown;
   };
@@ -256,12 +271,13 @@
     .center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
     .row{display:flex;align-items:center}.col{display:flex;flex-direction:column}
     h1,h2,h3,p{margin:0}h1{font-size:132px;line-height:1.04;letter-spacing:-.035em;font-weight:800}h2{font-size:88px;line-height:1.08;letter-spacing:-.028em;font-weight:750}h3{font-size:48px;line-height:1.2;letter-spacing:-.015em;font-weight:650}p{font-size:38px;line-height:1.45;color:var(--muted)}
+    .l-joined{letter-spacing:0!important;word-spacing:.04em}h1.l-joined,h2.l-joined,h3.l-joined{line-height:1.32!important;font-weight:700!important}
     :lang(bn) h1,:lang(bn) h2,:lang(bn) h3{letter-spacing:0;line-height:1.3}
     .accent{color:var(--accent)}.muted{color:var(--muted)}
     .gradient{background:linear-gradient(100deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
     .l-word{display:inline-block;white-space:pre}.l-part{display:inline-block;white-space:pre}
     .l-clipped{background:inherit;-webkit-background-clip:text;background-clip:text}.l-clipped .l-part{padding-bottom:.18em;margin-bottom:-.18em;background:inherit;-webkit-background-clip:text;background-clip:text;color:transparent}
-    .l-mask .l-word{overflow:hidden;padding:.3em .08em;margin:-.3em -.08em}
+    .l-mask .l-word{vertical-align:top;overflow:hidden;padding:.3em .08em;margin:-.3em -.08em}
     .pill{display:inline-flex;align-items:center;gap:14px;padding:14px 32px;border-radius:99px;font-size:32px;font-weight:600;background:var(--card);box-shadow:inset 0 1.5px 0 var(--edge);border:1.5px solid var(--line);color:var(--ink)}
     .card{background:var(--card);background:linear-gradient(180deg,var(--card-up),var(--card));border:1.5px solid var(--line);border-radius:28px;padding:36px;box-shadow:inset 0 1.5px 0 var(--edge),0 2px 4px rgba(0,0,0,.08),0 24px 60px -12px rgba(0,0,0,.35)}
     .glass{background:var(--card);background:color-mix(in srgb,var(--card) 62%,transparent);backdrop-filter:blur(26px);border:1.5px solid var(--line);border-radius:28px;padding:36px}
@@ -289,11 +305,27 @@
     .a-head{display:flex;align-items:center;gap:20px;font-size:42px;font-weight:750;letter-spacing:-.015em;white-space:nowrap}.a-head>span:not(.l-face){margin-left:auto}.a-head .button{padding:16px 30px;font-size:27px}
     .a-stats{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:24px}.a-stats .card{padding:26px 28px;border-radius:24px}
     .a-low{flex:1;min-height:0;display:flex;gap:24px}.a-panel{display:flex;flex-direction:column;gap:18px;min-width:0;padding:26px 28px;border-radius:24px;overflow:hidden}.a-panel>b{display:flex;justify-content:space-between;font-size:29px;font-weight:650;white-space:nowrap}.a-panel>b>em{font-style:normal;color:var(--good)}
-    .a-row{display:flex;align-items:center;gap:18px;font-size:27px;font-weight:600;white-space:nowrap}.a-row small{display:block;font-size:24px;font-weight:450;color:var(--muted)}.a-row>strong{margin-left:auto;font-weight:650;font-variant-numeric:tabular-nums}.a-row>div{overflow:hidden}
+    .a-row{display:flex;align-items:center;gap:18px;line-height:1.28;font-size:27px;font-weight:600;white-space:nowrap}.a-row small{display:block;font-size:24px;font-weight:450;color:var(--muted)}.a-row>strong{margin-left:auto;font-weight:650;font-variant-numeric:tabular-nums}.a-row>div{overflow:hidden}
     .a-mobile{height:100%;padding:92px 28px 28px;display:flex;flex-direction:column;gap:22px;text-align:left}.a-mobile .a-head{font-size:34px}.a-mobile .a-panel{padding:22px;gap:12px}.a-mobile .a-panel>b{font-size:26px}.a-mobile .a-row{font-size:26px;gap:14px}
     .a-big small{display:block;font-size:26px;color:var(--muted)}.a-big strong{display:block;font-size:70px;line-height:1.15;font-weight:800;letter-spacing:-.03em;font-variant-numeric:tabular-nums}.a-big em{font-style:normal;font-size:26px;font-weight:650;color:var(--good)}
     .a-logo{display:inline-flex;align-items:center;gap:.32em;font-weight:800;letter-spacing:-.03em}.a-logo>i{width:1.15em;height:1.15em;border-radius:.32em}
     .l-ring{position:relative;display:inline-grid;place-items:center;text-align:center}.l-ring>svg{position:absolute;inset:0;transform:rotate(-90deg)}.l-ring strong{display:block;font-weight:800;letter-spacing:-.03em}.l-ring small{font-size:36px;color:var(--muted)}
+    [data-fit]{text-wrap:balance}
+    .d-in{position:absolute;inset:0;padding:100px 120px;display:flex;flex-direction:column}
+    .d-in>*{flex:none}
+    .d-mid{align-items:center;justify-content:center;text-align:center}.d-low{padding-top:50px;padding-bottom:270px}
+    .d-kick{display:inline-flex;align-items:center;gap:14px;font-size:34px;font-weight:650;color:var(--accent)}.d-kick::before{content:'';width:44px;height:5px;border-radius:9px;background:linear-gradient(90deg,var(--accent),var(--accent2))}.d-mid .d-kick::after{content:'';width:44px;height:5px;border-radius:9px;background:linear-gradient(270deg,var(--accent),var(--accent2))}
+    .d-in h1,.d-in h2{max-width:100%}.d-in p{font-size:46px;line-height:1.4}
+    .d-word{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 100px}
+    .d-note{position:absolute;width:470px;display:flex;align-items:center;gap:22px;padding:26px 30px;border-radius:28px;text-align:left}.d-note b{display:block;font-size:34px;line-height:1.3;font-weight:650}.d-note div>span{display:block;font-size:28px;color:var(--muted)}
+    .d-done{background:var(--card-up);border:2px solid var(--accent);box-shadow:0 40px 90px -10px rgba(0,0,0,.6),0 0 90px -20px var(--accent)}
+    .d-tile{flex:none;display:grid;place-items:center;width:96px;height:96px;border-radius:28px;color:var(--on-accent);background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 16px 40px -12px var(--accent),inset 0 2px 0 rgba(255,255,255,.35)}.d-note .d-tile{width:72px;height:72px;border-radius:21px}.d-dim .d-tile,.d-tile.d-dim{color:var(--muted);background:var(--card-up);box-shadow:inset 0 0 0 1.5px var(--line)}
+    .d-grid{display:grid;gap:34px;width:100%}.d-box{position:relative;overflow:hidden;padding:48px;border-radius:38px;text-align:left;display:flex;flex-direction:column;gap:20px}.d-box h3{font-size:58px;margin-top:auto}.d-box p{font-size:40px;line-height:1.42}.d-box::after{content:'';position:absolute;right:-120px;top:-120px;width:360px;height:360px;border-radius:50%;background:radial-gradient(circle,var(--halo),transparent 68%);opacity:.55}
+    .d-huge{font-weight:800;letter-spacing:-.05em;line-height:1!important;font-variant-numeric:tabular-nums;white-space:nowrap}.d-huge.l-joined{line-height:1.25!important}
+    .d-under{position:absolute;left:0;right:0;bottom:0;opacity:.75}.d-under svg{display:block;width:100%;height:auto}
+    .d-step{display:flex;flex-direction:column;align-items:center;gap:26px;text-align:center;flex:1}.d-step i{position:relative;display:grid;place-items:center;width:168px;height:168px;border-radius:50%;font-style:normal;font-size:78px;font-weight:800;color:var(--on-accent);background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 0 0 14px var(--bg),0 0 90px -10px var(--accent)}.d-step h3{font-size:62px}.d-step p{font-size:42px;max-width:480px}
+    .d-side{position:relative;overflow:hidden;flex:1;padding:52px;border-radius:40px;text-align:left;display:flex;flex-direction:column;gap:34px}.d-side>b{font-size:56px;font-weight:700}.d-side div{display:flex;align-items:center;gap:26px;font-size:46px;font-weight:550}.d-side.d-dim{opacity:.72;color:var(--muted)}.d-side.d-win{border-color:var(--accent);box-shadow:inset 0 1.5px 0 var(--edge),0 0 160px -30px var(--halo),0 50px 120px -30px rgba(0,0,0,.5)}.d-side .d-tile{width:58px;height:58px;border-radius:18px}
+    .d-orb{position:absolute;left:50%;top:50%;border-radius:50%;border:2px solid var(--line)}.d-sat{position:absolute;left:50%;top:50%;width:124px;height:124px;margin:-62px 0 0 -62px;border-radius:34px;display:grid;place-items:center;color:var(--ink);background:linear-gradient(180deg,var(--card-up),var(--card));border:1.5px solid var(--line);box-shadow:inset 0 1.5px 0 var(--edge),0 24px 60px -14px rgba(0,0,0,.45)}
     #lime-bar{position:fixed;left:0;right:0;bottom:0;height:4px;background:rgba(128,128,128,.3);opacity:0;transition:opacity .2s}#lime-bar i{display:block;height:100%;background:var(--accent)}#lime-bar.on{opacity:1}`;
 
   const icons = {
@@ -308,11 +340,11 @@
     /** A whole app window that looks like a real product. */
     app: (o = {}) => {
       const w = o.width || 1560, h = o.height || 880, nav = o.nav || ['Overview', 'Customers', 'Payments', 'Reports'], signs = ['layers', 'users', 'card', 'chart', 'chat', 'calendar', 'gear'], stats = (o.stats || []).slice(0, 4), rows = o.rows || [], c = o.chart, side = o.nav === false ? 0 : 300;
-      const inner = w - side - 75, low = h - 68 - 64 - 60 - 26 - (stats.length ? 210 + 26 : 0), cw = rows.length ? Math.round(inner * .6) : inner;
+      const stack = h > w && c && rows.length, inner = w - side - 75, low = h - 68 - 64 - 60 - 26 - (stats.length ? 210 + 26 : 0), cw = rows.length && !stack ? Math.round(inner * .6) : inner, ch = stack ? Math.round(low * .48) : low, rh = stack ? low - ch - 24 : low;
       return ui.browser({ id: o.id, class: o.class, style: o.style, url: o.url, width: w, height: h, body: '<div class="a-app">' + (side ? '<div class="a-side"><div class="a-name"><i>' + ui.icon(o.icon || 'bolt', 30, { stroke: 2.4 }) + '</i>' + (o.name || 'App') + '</div>' + nav.map((n, i) => { const t = typeof n === 'string' ? { text: n } : n; return '<div class="a-nav' + (i === (o.active || 0) ? ' on' : '') + '">' + ui.icon(t.icon || signs[i % signs.length], 32) + t.text + '</div>'; }).join('') + '</div>' : '') +
         '<div class="a-main"><div class="a-head">' + (o.title || nav[o.active || 0] || '') + '<span></span>' + (o.action ? '<div class="button" id="' + (o.id || 'app') + '-action">' + o.action + '</div>' : '') + ui.face({ name: o.person || 'Sam Lee', size: 60 }) + '</div>' +
         (stats.length ? '<div class="a-stats">' + stats.map(x => ui.stat(x)).join('') + '</div>' : '') + (o.body || '') +
-        (c || rows.length ? '<div class="a-low">' + (c ? panel(c.title, c.change, plot(c, cw - 60, Math.max(120, low - 118)), rows.length ? 'width:' + cw + 'px;flex:none' : 'flex:1') : '') + (rows.length ? panel(o.list || '', '', rows.slice(0, Math.max(1, Math.floor((low - 92) / 96))).map(row).join(''), 'flex:1') : '') + '</div>' : '') + '</div></div>' });
+        (c || rows.length ? '<div class="a-low"' + (stack ? ' style="flex-direction:column"' : '') + '>' + (c ? panel(c.title, c.change, plot(c, cw - 60, Math.max(120, ch - 118)), stack ? 'height:' + ch + 'px;flex:none' : rows.length ? 'width:' + cw + 'px;flex:none' : 'flex:1') : '') + (rows.length ? panel(o.list || '', '', rows.slice(0, Math.max(1, Math.floor((rh - 74) / 86))).map(row).join(''), 'flex:1') : '') + '</div>' : '') + '</div></div>' });
     },
     /** The same product on a phone. */
     mobile: (o = {}) => ui.phone({ id: o.id, class: o.class, style: o.style, body: '<div class="a-mobile"><div class="a-head">' + (o.title || '') + '<span></span>' + ui.face({ name: o.person || 'Sam Lee', size: 54 }) + '</div>' + (o.value ? '<div class="a-big"><small>' + (o.label || '') + '</small><strong>' + o.value + '</strong>' + (o.change ? '<em>' + o.change + '</em>' : '') + '</div>' : '') +
@@ -330,6 +362,74 @@
     bars: (o = {}) => { const v = o.values || [4, 7, 5, 9, 6, 11], hi = Math.max(...v), h = o.height || 280; return '<div class="l-bars row ' + (o.class || '') + '"' + attrs(Object.assign({}, o, { style: 'align-items:flex-end;gap:' + (o.gap || 18) + 'px;height:' + h + 'px;' + (o.style || '') })) + '>' + v.map((n, i) => '<i class="l-bar" style="display:block;transform-origin:50% 100%;width:' + (o.bar || 46) + 'px;height:' + (n / hi * 100).toFixed(1) + '%;border-radius:12px 12px 5px 5px;background:' + (i === (o.lit === undefined ? v.length - 1 : o.lit) ? 'linear-gradient(180deg,var(--accent),var(--accent2))' : 'color-mix(in srgb,var(--ink) 14%,transparent)') + '"></i>').join('') + '</div>'; }
   };
 
+  // ------------------------------------------------------------------ scenes that are designed already
+  // An AI gives the words, the names and the numbers. Places, sizes and movement are decided here.
+  const safe = t => String(t === undefined ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  /** *These words* get the colours. */
+  const rich = t => safe(t).replace(/\*([^*]+)\*/g, '<span class="gradient">$1</span>');
+  const tallFilm = () => film.height > film.width;
+  const big = (tag, t, size, lines, width, css) => '<' + tag + ' class="d-t" data-fit="' + lines + ' ' + size + '" style="font-size:' + size + 'px;' + (width ? 'width:' + width + 'px;' : '') + (css || '') + '">' + rich(t) + '</' + tag + '>';
+  const kick = t => t ? '<div class="d-kick">' + safe(t) + '</div>' : '';
+  const under = (t, css) => t ? '<p class="d-p" style="' + (css || '') + '">' + rich(t) + '</p>' : '';
+  const tile = (icon, size = 40) => '<span class="d-tile">' + ui.icon(icon || 'spark', size, { stroke: 2.1 }) + '</span>';
+  const note = (n, css) => '<div class="card d-note" style="' + css + '">' + tile(n.icon || 'bell', 36) + '<div><b>' + safe(n.title) + '</b>' + (n.text ? '<span>' + safe(n.text) + '</span>' : '') + '</div></div>';
+  const list = (v, name, scene, most) => { const a = Array.isArray(v) ? v : []; if (!a.length) say('Scene ' + scene + ': it needs ' + name + '.'); if (a.length > most) say('Scene ' + scene + ': only ' + most + ' ' + name + ' have room.'); return a.slice(0, most); };
+  /** One after the other gets a little larger, so that a full scene keeps moving. */
+  const pulse = (m, what, from) => { const all = m.all(what), each = Math.max(.35, (m.length - from) / all.length); all.forEach((el, i) => { const at = from + i * each; m.to(el, { at, for: .35, ease: 'inOut', from: { scale: 1 }, to: { scale: 1.035 } }); m.to(el, { at: at + Math.max(.35, each - .25), for: .35, ease: 'inOut', from: { scale: 1 }, to: { scale: .966 } }); }); };
+  const words = (m, at = .15) => { at = Math.max(0, at - .1); if (m.has('.d-kick')) m.to('.d-kick', { at, for: .7, from: { y: 30, opacity: 0 } }); if (m.has('.d-t')) m.text('.d-t', { at: at + .12, style: 'mask', for: 1, stagger: .07 }); if (m.has('.d-p')) m.to('.d-p', { at: at + .65, for: .9, from: { y: 36, opacity: 0, blur: 10 } }); };
+  const idOf = o => String(o.name === undefined ? o.start : o.name).replace(/[^\w-]/g, c => c.charCodeAt(0).toString(36));
+  const horizon = () => film.background && film.background.pattern === 'horizon' ? ' d-low' : '';
+  const designs = {
+    /** kicker, title, text */
+    title: o => ({ html: () => o.at === 'left' && !tallFilm() ? '<div class="d-in' + horizon() + '" style="justify-content:center;gap:40px">' + kick(o.kicker) + big('h1', o.title, 210, 3, 1500) + under(o.text, 'max-width:1000px') + '</div>' : '<div class="d-in d-mid' + horizon() + '" style="gap:40px">' + kick(o.kicker) + big('h1', o.title, tallFilm() ? 170 : 190, tallFilm() ? 4 : 2, film.width - (tallFilm() ? 140 : 300)) + under(o.text, 'max-width:1300px') + '</div>',
+      draw: m => { words(m, .1); m.camera([{ zoom: 1.14 }, { at: 0, for: 1.5, zoom: 1, ease: 'out' }, { at: 1.5, for: m.length - 1.5, zoom: 1.05, ease: 'linear' }]); } }),
+    /** words: one after the other, each over the whole picture */
+    words: o => { const w = list(o.words, 'words', o.name, 6); return { html: () => w.map((x, i) => '<div data-out class="d-word' + horizon() + '">' + big('h1', i === w.length - 1 && !/\*/.test(x) ? '*' + x + '*' : x, tallFilm() ? 230 : 330, 2, film.width - 200) + '</div>').join(''),
+      draw: m => { const each = (m.length - .5) / w.length; m.all('.d-word').forEach((el, i) => { const at = i * each; m.to(el, { at, for: .4, ease: 'out', from: { scale: tallFilm() ? 1.12 : 1.35, blur: 18 } }); m.to(el, { at, for: .07, ease: 'linear', from: { opacity: 0 } }); if (i < w.length - 1) m.to(el, { at: at + each - .05, for: .22, ease: 'linear', to: { scale: .86, opacity: 0, blur: 12 } }); }); } }; },
+    /** title, items: icon, title, text. What annoys people today */
+    problem: o => { const n = list(o.items, 'items', o.name, 6), at = tallFilm() ? [[60, 190, -4], [540, 380, 5], [60, 1340, 4], [530, 1540, -4], [90, 560, 3], [120, 1720, -3]] : [[110, 110, -5], [1330, 130, 4], [100, 790, 4], [1350, 800, -5], [700, 60, 2], [740, 890, -2]];
+      return { html: () => '<div class="d-dim">' + n.map((x, i) => note(x, 'left:' + at[i][0] + 'px;top:' + at[i][1] + 'px')).join('') + '</div><div class="d-in d-mid" style="gap:34px">' + big('h1', o.title, tallFilm() ? 140 : 160, tallFilm() ? 4 : 2, tallFilm() ? 900 : 1240) + under(o.text) + '</div>',
+        draw: m => { m.all('.d-note').forEach((el, i) => { m.to(el, { at: .1 + i * .16, for: .9, ease: 'spring', from: { scale: .3, opacity: 0, rotate: at[i][2] * 4 }, to: { rotate: at[i][2] } }); m.float(el, { y: 14, every: 3.4 + i * .4, rotate: 1.2 }); }); words(m, .5); } }; },
+    /** title, app: what ui.app takes, focus: action, number, chart or rows */
+    app: o => { const id = 'app-' + idOf(o), focus = { action: '#' + id + '-action', number: '.l-stat', chart: '.a-panel', rows: '.a-panel:last-child' }[o.focus];
+      return { html: () => { const t = tallFilm(); return '<div class="d-in d-mid" style="justify-content:flex-start;padding:' + (t ? '150px' : o.title ? '52px' : '100px') + ' 0 0;gap:' + (o.title ? t ? 70 : 32 : 0) + 'px">' + (o.title ? big('h2', o.title, t ? 116 : 100, t ? 2 : 1, t ? 940 : 1600) : '') + ui.app(Object.assign({ url: 'app.' + (o.app && o.app.name || 'example').toLowerCase().replace(/[^a-z0-9]/g, '') + '.com' }, o.app, { id }, t ? { width: 980, height: 1330, nav: false } : { width: 1560, height: o.title ? 790 : 860 })) + '</div>' + (o.done && o.focus === 'action' ? note(Object.assign({ icon: 'check' }, o.done), 'left:0;top:0;z-index:4').replace('d-note', 'd-note d-done') : ''); },
+        draw: m => { words(m, .1); m.app('#' + id, { at: o.title ? .35 : 0 }); const at = Math.max(2.2, m.length * .52);
+          if (focus && m.length > 3.4) { const a = m.place(focus); if (o.focus === 'action') m.cursor([{ at: at - 1, x: film.width * .8, y: film.height * .92 }, { at: at + .5, on: focus, click: true }]); if (o.focus === 'action' && o.done) { const x = Math.min(a.x - 330, film.width - 500), y = a.y + 62; m.to('.d-done', { at: 0, for: .01, from: { x, y }, to: { x, y } }); m.to('.d-done', { at: at + .75, for: .8, ease: 'spring', from: { scale: .4, opacity: 0 } }); } m.camera([{ zoom: 1 }, { at: 0, for: at, zoom: 1.03, ease: 'linear' }, { at: at - .4, for: 1.3, on: focus, zoom: tallFilm() ? 1.45 : o.focus === 'action' ? 1.9 : 1.75 }]); } } }; },
+    /** title, text, phone: what ui.mobile takes, notes: two of icon, title, text */
+    phone: o => { const n = (o.notes || []).slice(0, 2); return { html: () => { const t = tallFilm(), mid = o.at === 'center' || t, phone = ui.mobile(Object.assign({}, o.phone, t && n.length ? { rows: ((o.phone || {}).rows || []).slice(0, 2) } : {}, { id: 'phone-' + idOf(o), style: '' }));
+        return t ? '<div class="d-in d-mid" style="justify-content:flex-start;padding:140px 60px 0;gap:60px">' + big('h2', o.title, 130, 3, 940) + '<div class="d-ph" style="transform:scale(1.32);transform-origin:50% 0">' + phone + '</div></div>' + n.map((x, i) => note(x, 'left:' + (i ? 40 : 570) + 'px;top:' + (i ? 1730 : 1640) + 'px')).join('')
+          : mid ? '<div class="d-in d-mid" style="padding:0"><div class="d-ph" style="margin-top:250px;transform:scale(1.18)">' + phone + '</div></div><div style="position:absolute;left:110px;top:0;bottom:0;width:560px;display:flex;flex-direction:column;justify-content:center;gap:30px;text-align:left">' + big('h2', o.title, 120, 3, 560) + '</div>' + n.map((x, i) => note(x, 'left:1330px;top:' + (330 + i * 230) + 'px')).join('')
+          : '<div class="split" style="grid-template-columns:800px 1fr;gap:40px;padding:65px 0 65px 120px"><div style="display:flex;flex-direction:column;gap:36px">' + kick(o.kicker) + big('h2', o.title, 150, 3, 780) + under(o.text, 'max-width:760px') + '</div><div style="position:relative;height:950px"><div class="d-ph" style="position:absolute;left:40px;top:0">' + phone + '</div>' + n.map((x, i) => note(x, 'width:400px;left:' + (i ? 440 : 400) + 'px;top:' + (i ? 770 : 176) + 'px')).join('') + '</div></div>'; },
+        draw: m => { words(m, .2); const id = '#phone-' + idOf(o); m.app(id, { at: .05 }); m.to(id, { at: 0, for: m.length, ease: 'linear', from: { tiltY: -20 }, to: { tiltY: 4 } }); m.float(id, { y: 10, every: 4 }); if (n.length) { m.all('.d-note').forEach((el, i) => m.to(el, { at: 1.5 + i * .45, for: 1, ease: 'spring', from: { y: 110, scale: .6, opacity: 0 } })); m.float('.d-note', { y: 11 }); } } }; },
+    /** value, label, text, values: a line behind it */
+    number: o => ({ html: () => '<div class="d-under">' + ui.chart({ values: o.values || [2, 3, 2.6, 4, 3.8, 5.6, 5.2, 7.4, 8.4, 11], width: film.width + 40, height: Math.round(film.height * .52) }) + '</div><div class="d-in d-mid" style="padding-bottom:' + film.height * .24 + 'px;gap:20px">' + kick(o.label) + '<div class="d-huge" style="font-size:' + (tallFilm() ? 270 : 400) + 'px" data-fit="1 ' + (tallFilm() ? 270 : 400) + '"><span class="gradient d-n">' + safe(o.value) + '</span></div>' + under(o.text) + '</div>',
+      draw: m => { m.to('.d-huge', { at: 0, for: 1, from: { scale: .7, opacity: 0, blur: 20 } }); m.tally('.d-n', { at: .1, for: Math.min(2, m.length * .55) }); words(m, .3); m.line('.l-line', { at: .1, for: Math.min(2.2, m.length * .6) }); m.to('.l-area', { at: 1, for: 1.2, from: { opacity: 0 } }); m.to('.l-dot', { at: Math.min(2.1, m.length * .58), for: .6, ease: 'spring', from: { scale: 0 } }); m.to('.l-guide', { at: 0, for: .1, from: { opacity: 0 }, to: { opacity: 0 } }); } }),
+    /** title, items: three or four of icon, title, text */
+    cards: o => { const n = list(o.items, 'items', o.name, 4); return { html: () => { const t = tallFilm(); return '<div class="d-in" style="justify-content:center;gap:' + (o.title ? 60 : 0) + 'px;' + (t ? 'padding:120px 70px' : '') + '">' + (o.title ? big('h2', o.title, t ? 120 : 124, t ? 3 : 1, 0, 'width:100%') : '') + '<div class="d-grid" style="grid-template-columns:repeat(' + (t ? 1 : n.length === 4 ? 4 : n.length) + ',1fr);grid-auto-rows:' + (t ? 330 : 500) + 'px">' + n.map(x => '<div class="card d-box">' + tile(x.icon, 44) + '<h3>' + rich(x.title) + '</h3>' + (x.text ? '<p style="min-height:' + (t ? 0 : 2.84) + 'em">' + safe(x.text) + '</p>' : '') + '</div>').join('') + '</div></div>'; },
+        draw: m => { words(m, .1); m.to('.d-box', { at: .5, for: 1, stagger: .16, from: { y: 190, tiltX: 26, opacity: 0 } }); m.to('.d-box .d-tile', { at: .95, for: .8, stagger: .16, ease: 'spring', from: { scale: 0, rotate: -40 } }); m.shine('.d-box', { at: 1.5, for: 1.5 }); pulse(m, '.d-box', 1.8); } }; },
+    /** title, items: three of title, text */
+    steps: o => { const n = list(o.items, 'items', o.name, 3), bn = n.some(x => JOINED.test(x.title)); return { html: () => { const t = tallFilm(); return '<div class="d-in d-mid" style="gap:' + (t ? 90 : 110) + 'px">' + big('h2', o.title, t ? 120 : 124, t ? 3 : 1, 0, 'width:100%') + '<div style="position:relative;display:flex;width:100%;' + (t ? 'flex-direction:column;gap:64px' : '') + '">' + (t ? '' : '<svg style="position:absolute;left:0;top:81px" width="1680" height="6"><line class="d-l" x1="' + 1680 / n.length / 2 + '" x2="' + (1680 - 1680 / n.length / 2) + '" y1="3" y2="3" stroke="var(--accent)" stroke-width="6"/></svg>') + n.map((x, i) => '<div class="d-step"><i>' + (bn ? '১২৩'[i] : i + 1) + '</i><h3>' + rich(x.title) + '</h3>' + (x.text ? '<p>' + safe(x.text) + '</p>' : '') + '</div>').join('') + '</div></div>'; },
+        draw: m => { words(m, .1); const gap = Math.min(.75, m.length / 6); if (m.has('.d-l')) m.line('.d-l', { at: .6, for: gap * n.length, ease: 'inOut' }); m.all('.d-step').forEach((el, i) => { const at = .5 + i * gap; m.to([el.children[0]], { at, for: .9, ease: 'spring', from: { scale: 0 } }); m.to([el.children[1], el.children[2]].filter(Boolean), { at: at + .2, for: .8, stagger: .1, from: { y: 40, opacity: 0 } }); }); pulse(m, '.d-step', .5 + gap * n.length + .3); } }; },
+    /** title, before and after: title, items (words) */
+    compare: o => { const side = (x, win) => '<div class="card d-side ' + (win ? 'd-win' : 'd-dim') + '"><b>' + rich(x && x.title) + '</b>' + list(x && x.items, 'items', o.name, 4).map(t => '<div>' + tile(win ? 'check' : 'close', 32) + '<span>' + safe(t) + '</span></div>').join('') + '</div>'; return { html: () => '<div class="d-in d-mid" style="gap:64px;' + (tallFilm() ? 'padding:110px 70px' : '') + '">' + (o.title ? big('h2', o.title, 120, tallFilm() ? 3 : 1, 0, 'width:100%') : '') + '<div style="display:flex;gap:44px;width:100%;' + (tallFilm() ? 'flex-direction:column' : '') + '">' + side(o.before) + side(o.after, true) + '</div></div>',
+        draw: m => { words(m, .1); m.to('.d-side.d-dim', { at: .4, for: .9, from: { x: -160, opacity: 0 }, to: { opacity: .72 } }); m.to('.d-dim>div', { at: .7, stagger: .1, from: { opacity: 0, x: -30 } }); m.to('.d-win', { at: 1.2, for: 1.1, ease: 'spring', from: { x: 200, scale: .85, opacity: 0 } }); m.to('.d-win>div', { at: 1.5, stagger: .16, from: { opacity: 0, x: 40 } }); m.to('.d-win .d-tile', { at: 1.55, stagger: .16, for: .7, ease: 'spring', from: { scale: 0 } }); m.shine('.d-win', { at: 2 }); m.to('.d-win', { at: 2, for: 1.2, ease: 'inOut', from: { scale: 1 }, to: { scale: 1.03 } }); } }; },
+    /** text, name, role */
+    quote: o => ({ html: () => '<div class="d-in d-mid' + horizon() + '" style="gap:50px"><div class="d-q gradient" style="font:800 260px/0.7 Georgia,serif;height:110px">“</div>' + big('h2', o.text, tallFilm() ? 100 : 104, tallFilm() ? 7 : 3, film.width - 340) + '<div class="row d-who" style="gap:26px;text-align:left">' + ui.face({ name: o.person || 'A', size: 104 }) + '<div><b style="display:block;font-size:42px">' + safe(o.person) + '</b><span style="font-size:34px;color:var(--muted)">' + safe(o.role) + '</span></div></div></div>',
+      draw: m => { m.to('.d-q', { at: 0, for: .9, ease: 'spring', from: { scale: .2, opacity: 0 } }); m.text('.d-t', { at: .25, style: 'blur', stagger: .07, for: .9 }); m.to('.d-who', { at: 1.1, for: .9, from: { y: 50, opacity: 0 } }); } }),
+    /** title, icons, name, icon. Everything around one middle */
+    orbit: o => { const n = list(o.icons, 'icons', o.name, 8), inner = Math.floor(n.length / 2.6); return { html: () => { const t = tallFilm(), x = t ? 50 : 72, y = t ? 62 : 50; return '<div style="position:absolute;left:' + x + '%;top:' + y + '%">' + [520, 860].map(d => '<i class="d-orb" style="left:0;top:0;width:' + d + 'px;height:' + d + 'px;margin:-' + d / 2 + 'px 0 0 -' + d / 2 + 'px"></i>').join('') + n.map(i => '<span class="d-sat" style="left:0;top:0">' + ui.icon(i, 58) + '</span>').join('') + '<span class="d-tile d-sun" style="position:absolute;left:-120px;top:-120px;width:240px;height:240px;border-radius:66px">' + ui.icon(o.icon || 'bolt', 124, { stroke: 2 }) + '</span></div><div style="position:absolute;' + (t ? 'left:70px;right:70px;top:190px;text-align:center;align-items:center' : 'left:120px;top:0;bottom:0;width:780px;justify-content:center') + ';display:flex;flex-direction:column;gap:34px">' + kick(o.kicker) + big('h2', o.title, t ? 124 : 136, t ? 3 : 4, t ? 940 : 760) + under(o.text) + '</div>'; },
+        draw: m => { words(m, .2); m.to('.d-sun', { at: .05, for: 1.1, ease: 'spring', from: { scale: 0, rotate: -60 } }); m.to('.d-orb', { at: .2, for: 1.2, stagger: .15, from: { scale: .3, opacity: 0 } }); m.all('.d-sat').forEach((el, i) => { const near = i < inner, r = (near ? 260 : 430) * m.at(.35 + i * .07, 1.2), a = (near ? i / inner : (i - inner) / (n.length - inner)) * 6.2832 + (near ? .32 : -.2) * m.t + .5; m.to(el, { at: 0, for: .01, to: { x: Math.cos(a) * r, y: Math.sin(a) * r } }); m.to(el, { at: .35 + i * .07, for: .7, from: { opacity: 0, scale: .4 } }); }); } }; },
+    /** title, value, change, values or bars */
+    chart: o => ({ html: () => { const t = tallFilm(), w = t ? 940 : 1680, h = t ? 620 : 470; return '<div class="d-in" style="justify-content:center;gap:50px;' + (t ? 'padding:110px 70px' : 'padding:70px 120px') + '">' + big('h2', o.title, 112, t ? 3 : 1, 0, 'width:100%') + '<div class="card d-c" style="padding:46px 50px;border-radius:40px;position:relative;overflow:hidden"><div class="row" style="align-items:baseline;gap:34px;margin-bottom:34px"><strong class="d-n" style="font-size:120px;line-height:1.1;font-weight:800;letter-spacing:-.04em">' + safe(o.value) + '</strong>' + (o.change ? '<em style="font-style:normal;font-size:46px;font-weight:700;color:var(--good)">' + safe(o.change) + '</em>' : '') + '</div>' + (o.bars ? ui.bars({ values: o.bars, height: h, gap: 28, bar: Math.floor((w - 103 - 28 * (o.bars.length - 1)) / o.bars.length) }) : ui.chart({ values: o.values, width: w - 100, height: h })) + '</div></div>'; },
+      draw: m => { words(m, .1); m.to('.d-c', { at: .3, for: 1.2, from: { y: 200, tiltX: 22, opacity: 0 } }); if (o.value) m.tally('.d-n', { at: .7 }); if (o.bars) m.to('.l-bar', { at: .8, for: 1, stagger: .08, ease: 'back', from: { scaleY: 0 } }); else { m.line('.l-line', { at: .8, for: 1.7 }); m.to('.l-area', { at: 1.6, for: 1, from: { opacity: 0 } }); m.to('.l-dot', { at: 2.4, for: .6, ease: 'spring', from: { scale: 0 } }); } m.shine('.d-c', { at: 2.2, for: 1.6 }); } }),
+    /** title, text, value in percent, label */
+    goal: o => ({ html: () => { const t = tallFilm(); return '<div class="' + (t ? 'd-in d-mid' : 'split') + '" style="' + (t ? 'gap:110px' : '') + '"><div style="display:flex;flex-direction:column;gap:36px;' + (t ? 'align-items:center' : '') + '">' + kick(o.kicker) + big('h2', o.title, t ? 130 : 146, 3, t ? 900 : 780) + under(o.text) + '</div><div class="row" style="justify-content:center">' + ui.ring({ value: parseFloat(plain(o.value)) || 0, text: safe(JOINED.test(o.title + o.label) ? local(parseFloat(plain(o.value)) || 0) : parseFloat(plain(o.value)) || 0) + '%', size: t ? 720 : 700, label: safe(o.label), class: 'd-r' }) + '</div></div>'; },
+      draw: m => { words(m, .2); m.to('.d-r', { at: .1, for: 1.2, from: { scale: .6, opacity: 0, rotate: -30 } }); m.line('.d-r .l-line', { at: .4, for: 1.8 }); m.tally('.d-r strong', { at: .4, for: 1.8 }); m.float('.d-r', { y: 12 }); } }),
+    /** brand, icon, title, button, url */
+    end: o => ({ html: () => '<div class="d-in d-mid' + horizon() + '" style="gap:36px">' + ui.logo({ name: safe(o.brand), icon: o.icon, size: tallFilm() ? 170 : 176, class: 'd-lg' }) + (o.title ? big('h2', o.title, 84, 2, film.width - 300, 'font-weight:600') : '') + (o.button ? '<div class="button d-b" style="font-size:52px;padding:32px 70px">' + safe(o.button) + ui.icon('arrow', 48, { stroke: 2.4 }) + '</div>' : '') + (o.url ? '<p class="d-p" style="font-size:40px">' + safe(o.url) + '</p>' : '') + '</div>',
+      draw: m => { m.float('.d-lg', { y: 8, every: 3.6 }); m.to('.d-lg', { at: 0, for: 1.2, ease: 'spring', from: { scale: .3, opacity: 0 } }); words(m, .5); if (o.button) { m.to('.d-b', { at: 1, for: 1, ease: 'spring', from: { y: 90, scale: .7, opacity: 0 } }); m.shine('.d-b', { at: 1.9 }); m.float('.d-b', { y: 6 }); } } })
+  };
+
   // ------------------------------------------------------------------ the film
   const light = c => { const v = colour(c) || [0, 0, 0]; return (v[0] * 299 + v[1] * 587 + v[2] * 114) / 1000 > 150; };
   // The stage is larger than a phone. In a frame of its own it does not make the page wider,
@@ -345,9 +445,21 @@
   const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
   /** Moves a colour towards another one until it stands out enough. */
   const apart = (c, from, to, want) => { if (!colour(c) || !colour(from)) return c; for (let i = 0; i < 24 && contrast(c, from) < want; i++) c = hex(colour(c).map((v, j) => mix(v, colour(to)[j], .06))); return c; };
+  /** Colours, fonts and background that belong together. The second font is for Bangla. */
+  const styles = {
+    midnight: { font: 'Plus Jakarta Sans', bangla: 'Anek Bangla', colours: { bg: '#07080f', ink: '#f7f8ff', accent: '#7c86ff', accent2: '#c48bff' }, background: { pattern: 'horizon' } },
+    sky: { font: 'Inter Tight', bangla: 'Anek Bangla', colours: { bg: '#eef2ff', ink: '#0d1230', muted: '#59607f', accent: '#2f5bff', accent2: '#8a4bff' }, background: { pattern: 'beams' } },
+    aurora: { font: 'Sora', bangla: 'Hind Siliguri', colours: { bg: '#03110e', ink: '#f1fffa', accent: '#2ee6a6', accent2: '#5cc8ff', card: '#0b211c', line: '#1f4038' }, background: { pattern: 'beams' } },
+    ember: { font: 'Space Grotesk', bangla: 'Hind Siliguri', colours: { bg: '#110705', ink: '#fff6f0', accent: '#ff7a45', accent2: '#ffc65c', card: '#221310', line: '#442a22' }, background: { pattern: 'horizon' } },
+    paper: { font: 'Bricolage Grotesque', bangla: 'Hind Siliguri', colours: { bg: '#f7f4ec', ink: '#1a1712', muted: '#6d6557', accent: '#e8501f', accent2: '#f0a020', card: '#fffdf8', line: '#e6dfd0' }, background: { pattern: 'dots' } },
+    lime: { font: 'Geist', bangla: 'Anek Bangla', colours: { bg: '#0a0b0a', ink: '#fbfff2', accent: '#c8ff3d', accent2: '#5dffa5', card: '#171a15', line: '#33392c' }, background: { pattern: 'grid' } }
+  };
   let made = false;
   const build = () => {
     if (made) return; made = true;
+    const look = film.style && styles[film.style];
+    if (film.style && !look) say('There is no style "' + film.style + '". There are ' + Object.keys(styles).join(', ') + '.');
+    if (look) { film.colours = Object.assign({}, look.colours, film.colours); film.background = Object.assign({}, look.background, film.background); film.font = look.font; film.fonts = [look.bangla]; film.css = ''; }
     const o = film, c = o.colours = Object.assign({ bg: '#0b0c12', ink: '#f6f7fb', muted: '#9aa0b2', accent: '#7c8cff', accent2: '#c084fc', good: '#34d399' }, o.colours);
     const day = light(c.bg);
     c.card = c.card || (day ? '#ffffff' : '#161822'); c.line = c.line || (day ? '#e4e6ee' : '#2a2d3a');
@@ -360,7 +472,7 @@
     c.edge = day ? 'rgba(255,255,255,.9)' : 'rgba(255,255,255,.11)'; c.halo = c.accent + (day ? '40' : '80');
     o.background = Object.assign({ glow: [c.accent + '66', c.accent2 + '55'], pattern: 'none', grain: .35, shade: day ? 0 : .34 }, o.background);
     const head = D.createElement('style');
-    head.textContent = ':root{' + Object.entries(c).map(([k, v]) => '--' + k + ':' + v).join(';') + ';--on-accent:' + (light(c.accent) ? '#0b0c12' : '#ffffff') + ";--font:'" + (o.font || 'Inter') + "'}" + CSS + (o.css || '');
+    head.textContent = ':root{' + Object.entries(c).map(([k, v]) => '--' + k + ':' + v).join(';') + ';--on-accent:' + (light(c.accent) ? '#0b0c12' : '#ffffff') + ";--font:'" + (o.font || 'Inter') + "'" + (o.fonts || []).map(f => ",'" + f + "'").join('') + '}' + CSS + (o.css || '');
     D.head.prepend(head);
     // Each font has a request of its own, so that a name that does not exist only costs that font.
     W.limeFont = Promise.all([o.font || 'Inter'].concat(o.fonts || []).concat('Noto Sans Bengali').filter((n, i, a) => a.indexOf(n) === i).map(n => new Promise(ok => {
@@ -374,7 +486,7 @@
     if (b.pattern === 'grid') world = layer('l-world', 'background-image:linear-gradient(' + ink + '7%,transparent) 1.500px,transparent 1.500px),linear-gradient(90deg,' + ink + '7%,transparent) 1.500px,transparent 1.500px);background-size:96px 96px;-webkit-mask-image:radial-gradient(ellipse at center,#000 20%,transparent 78%)');
     if (b.pattern === 'dots') world = layer('l-world', 'background-image:radial-gradient(' + ink + '18%,transparent) 2px,transparent 2.500px);background-size:44px 44px;-webkit-mask-image:radial-gradient(ellipse at center,#000 15%,transparent 80%)');
     if (b.pattern === 'beams') world = layer('l-world', 'inset:-30% -20%;transform-origin:50% 0;background:repeating-conic-gradient(from 150deg at 50% -8%,transparent 0deg,' + c.accent + '30 5deg,transparent 11deg,' + c.accent2 + '22 17deg,transparent 24deg);-webkit-mask-image:radial-gradient(ellipse 70% 90% at 50% 10%,#000,transparent 75%)');
-    if (b.pattern === 'horizon') { const w = Math.max(o.width * .7, o.height * .8), h = o.height * .65; world = layer('l-world', 'background:radial-gradient(ellipse ' + w + 'px ' + h + 'px at 50% ' + (o.height * .76 + h) + 'px,' + c.bg + ' 0%,' + c.bg + ' 72%,' + c.accent + '2b 97%,' + c.accent + 'dd 99.7%,' + c.ink + 'cc 100%,' + c.accent + 'aa 100.6%,' + c.accent + '66 105%,' + c.accent2 + '30 120%,transparent 158%)'); }
+    if (b.pattern === 'horizon') { const w = Math.max(o.width * .7, o.height * .8), h = o.height * .65; world = layer('l-world', 'background:radial-gradient(ellipse ' + w + 'px ' + h + 'px at 50% ' + (o.height * .79 + h) + 'px,' + c.bg + ' 0%,' + c.bg + ' 72%,' + c.accent + '2b 97%,' + c.accent + 'dd 99.7%,' + c.ink + 'cc 100%,' + c.accent + 'aa 100.6%,' + c.accent + '66 105%,' + c.accent2 + '30 120%,transparent 158%)'); }
     for (const s of scenes) addScene(s);
     if (b.shade) layer('l-shade', 'background:radial-gradient(ellipse at center,transparent 45%,rgba(0,0,0,' + b.shade + '))');
     if (b.grain) grain = layer('l-grain', 'opacity:' + b.grain + ";background-image:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")");
@@ -384,7 +496,7 @@
     frame = D.createElement('div'); frame.id = 'lime-frame'; frame.append(stage); D.body.append(frame);
     const sign = D.createElement('div'); sign.id = 'lime-play'; frame.append(sign);
     bar = D.createElement('div'); bar.id = 'lime-bar'; bar.innerHTML = '<i></i>'; D.body.append(bar);
-    fit(); W.addEventListener('resize', fit); if (W.ResizeObserver) new ResizeObserver(fit).observe(frame);
+    fitWords(); fit(); W.addEventListener('resize', fit); if (W.ResizeObserver) new ResizeObserver(fit).observe(frame);
     W.duration = o.length || Math.max(1, ...scenes.map(s => s.end));
     if (!scenes.length) say('There is no scene.');
     scenes.forEach((s, i) => { const n = scenes[i + 1]; if (n && n.start > s.end + .05) say('Nothing is shown between ' + s.end + ' s and ' + n.start + ' s.'); });
@@ -392,7 +504,7 @@
       await W.limeFont;
       try { await Promise.race([Promise.all(['500', '700', '800'].map(w => D.fonts.load(w + " 40px '" + (o.font || 'Inter') + "'"))).then(() => D.fonts.ready), new Promise(ok => setTimeout(ok, 4000))]); } catch (e) {}
       await Promise.all(Array.from(D.images).map(i => i.complete ? 0 : new Promise(ok => { i.addEventListener('load', ok); i.addEventListener('error', ok); setTimeout(ok, 8000); })));
-      W.limeReady = true;
+      fitWords(); W.limeReady = true;
     })();
     let from = 0, ended = false, begun = false;
     const begin = () => {
@@ -406,11 +518,23 @@
     // Taps before it plays, or right after, are those that opened it.
     D.addEventListener('click', () => { if (still || !begun || !ended && performance.now() - from < 700) return; playing = !playing; bar.classList.toggle('on', !playing); sign.classList.toggle('on', !playing); if (playing) { from = performance.now() - (ended ? 0 : now * 1000); ended = false; } });
   };
+  const joinUp = root => { for (const el of [root, ...root.querySelectorAll('*')]) if (JOINED.test(Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.data).join(''))) for (let e = el; e && e !== root.parentElement; e = e.parentElement) { if (e !== el && !/^H\d$/.test(e.tagName)) continue; e.classList.add('l-joined'); } };
+  const fitWords = () => {
+    for (const el of stage.querySelectorAll('[data-fit]')) {
+      const [lines, most] = el.dataset.fit.split(' ').map(Number); let size = most;
+      for (let i = 0; i < 40; i++) {
+        el.style.fontSize = size.toFixed(1) + 'px';
+        const high = parseFloat(getComputedStyle(el).lineHeight) || size * 1.2;
+        if (Math.round(el.offsetHeight / high) <= lines && el.scrollWidth <= el.clientWidth + 2) break;
+        size *= .95;
+      }
+    }
+  };
   const addScene = s => {
     s.box = D.createElement('section'); s.box.className = 'l-box'; s.root = D.createElement('div'); s.root.className = 'l-scene'; s.root.id = 'scene-' + s.name; s.box.append(s.root); s.found = new Map();
     s.root.innerHTML = typeof s.html === 'function' ? s.html(ui) : s.html || ''; s.box.style.visibility = 'hidden';
     if (s.css) { const c = D.createElement('style'); c.textContent = '#scene-' + CSS_escape(s.name) + '{' + s.css + '}'; D.head.append(c); }
-    stage.append(s.box);
+    joinUp(s.root); stage.append(s.box);
   };
   const CSS_escape = n => String(n).replace(/[^\w-]/g, '-');
 
@@ -427,7 +551,8 @@
       if (!holds || el.closest('.l-word')) continue;
       seen++;
       const said = el.textContent.trim().replace(/\s+/g, ' ').slice(0, 40), inside = el.closest('.l-browser,.l-phone,.card,.glass,.l-toast,[data-small]');
-      const range = D.createRange(); range.selectNodeContents(el); let t = range.getBoundingClientRect();
+      const range = D.createRange(); range.selectNodeContents(el); if (!el.limeParts) { range.setStartBefore(own[0]); range.setEndAfter(own[own.length - 1]); } let t = range.getBoundingClientRect();
+      if (el.querySelector('.l-mask') || el.classList.contains('l-mask')) { const air = parseFloat(getComputedStyle(el).fontSize) * k * s.zoom * .3; t = { left: t.left, right: t.right, width: t.width, top: t.top + air, bottom: t.bottom - air, height: t.height - air * 2 }; }
       // Some fonts have much air above and below, and only the letters count.
       const tall = parseFloat(getComputedStyle(el).fontSize) * k * s.zoom; if (t.height < tall * 2 && t.height > tall) { const mid = (t.top + t.bottom) / 2; t = { left: t.left, right: t.right, width: t.width, top: mid - tall / 2, bottom: mid + tall / 2, height: tall }; }
       if (s.zoom < 1.03 && !el.closest('[data-out]')) {
@@ -471,6 +596,12 @@
   W.Lime = {
     video: o => { film = Object.assign(film, o); }, ease, ui, random, clamp, mix, report,
     scene: o => {
+      if (o.use) {
+        const d = designs[o.use];
+        if (!d) say('There is no design "' + o.use + '". There are ' + Object.keys(designs).join(', ') + '.');
+        else try { o = Object.assign({ into: ['zoom', 'push', 'blur'][scenes.length % 3] }, o, d(o)); } catch (e) { say('Scene ' + o.name + ': the design could not be filled: ' + e.message); }
+        if (d) { delete o.css; o.calm = !/^(title|words|quote|end)$/.test(o.use); }
+      }
       const n = String(o.name !== undefined ? o.name : scenes.length + 1), s = Object.assign({ into: 'fade' }, o, { name: CSS_escape(n), start: +o.start || 0 }); s.end = +o.end || s.start + 4;
       const at = scenes.findIndex(x => x.name === s.name); if (at >= 0) scenes[at] = s; else scenes.push(s);
       scenes.sort((a, b) => a.start - b.start);
