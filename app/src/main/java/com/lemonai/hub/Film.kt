@@ -32,6 +32,15 @@ object Film {
     /** A complete page of a video. */
     fun isFilm(code: String) = KIT in code && pageStart.containsMatchIn(code) && anyScene.containsMatchIn(code) && code.trimEnd().endsWith("</html>", true)
 
+    private val measure = Regex("\\b(width|height)\\s*:\\s*(\\d{3,4})")
+
+    /** Higher than wide, for Reels and Shorts. */
+    fun isTall(page: String): Boolean {
+        val at = page.indexOf("Lime.video").takeIf { it >= 0 } ?: return false
+        val said = measure.findAll(page.substring(at, minOf(page.length, at + 300))).map { it.groupValues[1] to it.groupValues[2].toInt() }.toList().distinctBy { it.first }.toMap()
+        return (said["height"] ?: 1080) > (said["width"] ?: 1920)
+    }
+
     /** What a card says about the video. */
     fun facts(page: String): String {
         val all = planned(page)
@@ -74,7 +83,10 @@ object Film {
     fun message(page: String, words: String = "") = (if (words.isBlank()) "" else "${words.trim()}\n\n") + "```html\n${page.trimEnd()}\n```"
 
     /** What an answer says beside its code. */
-    fun wordsOf(answer: String) = Crew.withoutEnd(answer).replace(Regex("(?m)^[ \\t]*(`{3,})[^\\n]*\\n[\\s\\S]*?^[ \\t]*\\1[ \\t]*$"), "").replace(Regex("\\n{3,}"), "\n\n").trim()
+    fun wordsOf(answer: String) = Crew.withoutEnd(answer).replace(Regex("(?m)^[ \\t]*(`{3,})[^\\n]*\\n[\\s\\S]*?^[ \\t]*\\1[ \\t]*$"), "").replace(label, "").replace(Regex("\\n{3,}"), "\n\n").trim()
+
+    /** Sites write the name of the language over a block of code. */
+    private val label = Regex("(?mi)^[ \\t]*(?:javascript|typescript|js|html|css|code snippet|code)[ \\t]*$")
 
     /** One file that also works where the kit is not beside it. */
     fun alone(code: String, kit: () -> String): String =
@@ -86,28 +98,35 @@ object Film {
     private const val VOICE = "If the user sent a voiceover, an SRT file or times, every scene and every word on the screen follows those exact times, and no word is seen before it is spoken. "
 
     private const val LEVEL = "\n\nTHE LEVEL. It has to look like the launch video of a leading software company, not like a slide show:\n" +
-        "- One idea in each scene, and one thing that is clearly the biggest. A headline has 2 to 6 words. Leave generous empty space, and keep 100 px free at the edges.\n" +
-        "- Show things instead of describing them: a real looking app window with believable names and numbers, a chart that grows, a cursor that clicks and something that answers. Never only words on a background, and never plain boxes with an emoji.\n" +
-        "- Things come in one after the other, 0.06 to 0.15 s apart, the most important first. They come fast and settle softly. Something always moves a little: a slow camera from zoom 1 to 1.05, a value that counts, a card that floats.\n" +
-        "- Depth: big things in front, soft light behind, small tilts, real shadows. One accent colour, used for what matters.\n" +
-        "- Every scene has another composition: centred, split in two, a close-up, a wide view. Change how a scene comes in, but keep to two or three kinds.\n" +
+        "- One idea in each scene, and one thing that is clearly the biggest and fills the picture: a window at least 1500 px wide, a phone at least 900 px high, a headline of 130 to 190 px. A headline has 2 to 5 words. Keep 90 px free at the edges.\n" +
+        "- Show the product. At least half of the scenes show ui.app, ui.mobile, a chart or a ring with believable names and numbers in the language of the video, and something happens in it: a cursor presses the button, a toast answers, a number jumps. Never only words on a background, never plain boxes, never an emoji.\n" +
+        "- Use the camera like a film: show the whole window, and then go close to the one thing that matters with m.camera and on, zoom 1.6 to 2.2, so that it can be read on a phone.\n" +
+        "- It is watched on a phone. No words under 34 px, and what matters is 60 px or more.\n" +
+        "- Rhythm: scenes of 2.5 to 5 s, something new every 0.5 to 0.8 s, and nothing stands still. Things come in one after the other, 0.06 to 0.15 s apart, fast at first and then softly.\n" +
+        "- Depth: a window or phone with a small tilt that turns slowly, a toast that floats in front, light behind. One accent colour, used for what matters.\n" +
+        "- Every scene has another composition: centred, split in two, a close-up, a wide view. Two or three kinds of transitions, mostly zoom, push and blur.\n" +
+        "- The first second shows the strongest picture, and the last scene has ui.logo and one button.\n" +
         "- Words are on the screen long enough to be read twice.\n"
 
     /** How the kit is used. Kept in step with assets/lime-motion.js. */
     private const val GUIDE = "\n\nTHE MOTION KIT. The page loads $KIT, which LimeAI puts beside it. It draws every moment from the time alone, loads the fonts, scales the stage to the screen and gives window.duration and window.renderAt(seconds). " +
         "Use no other library, no timers, no requestAnimationFrame, no CSS animation or transition, and no Math.random or Date.\n" +
-        "Lime.video({width:1920,height:1080,font:'Inter',fonts:['Another Google font'],lang:'en',colours:{bg,ink,muted,accent,accent2,card,line,good},background:{glow:['#6d7cff66','#b57bff55'],pattern:'none|grid|dots',grain:.35,shade:.34},css:'rules for the whole video'}); " +
-        "All sizes are pixels of this stage. Colours are written as #hex and are there in CSS as var(--bg), var(--ink), var(--muted), var(--accent), var(--accent2), var(--card), var(--line), var(--good). Light colours work as well as dark ones.\n" +
+        "Lime.video({width:1920,height:1080,font:'Inter',fonts:['Another Google font'],lang:'en',colours:{bg,ink,muted,accent,accent2,card,line,good},background:{glow:['#6d7cff66','#b57bff55'],pattern:'none|grid|dots|beams|horizon',grain:.35,shade:.34},css:'rules for the whole video'}); " +
+        "beams are rays of light from above, horizon is a glowing curve over the lowest quarter, so keep words above 70% of the height there. All sizes are pixels of this stage. Colours are written as #hex and are there in CSS as var(--bg), var(--ink), var(--muted), var(--accent), var(--accent2), var(--card), var(--line), var(--good). Light colours work as well as dark ones.\n" +
         "Lime.scene({name:'hook',start:0,end:4,into:'zoom',html:ui=>`...`,draw(m){...}}); name is one word. into is how it comes in over the scene before: cut, fade, blur, zoom, push, rise, wipe or iris (0.7 s). html is the finished look of the scene, as it stands when everything has arrived. draw(m) moves it there.\n" +
         "In draw every time is in seconds from the start of the scene. [what] is a CSS selector inside the scene.\n" +
         "- m.to(what,{at:.4,for:.8,ease:'out',stagger:.08,from:{y:60,opacity:0},to:{...}}) Without to it goes to the finished look. Values: x y scale scaleX scaleY rotate tiltX tiltY opacity blur bright glow hideLeft hideRight hideTop hideBottom (percent hidden), and CSS such as width or color. Call it again for a later movement of the same thing.\n" +
         "- m.text(what,{at:.3,style:'rise|mask|blur|pop|type',by:'words|letters|lines',stagger:.06,for:.9}) brings in words one after the other. m.leave(what,{at:3.2,for:.5}) takes something away.\n" +
         "- m.count(what,{at:1,for:1.6,from:0,to:84250,prefix:'$',suffix:'',decimals:0}) counts. m.line('path',{at:.5,for:1.2}) draws lines of an SVG. m.float(what,{y:10,every:5}) lets something hover.\n" +
-        "- m.camera([{zoom:1},{at:2.5,for:1.4,x:36,y:40,zoom:1.5}]) moves the view, x and y in percent of the picture. m.cursor([{at:1,x:1500,y:900},{at:2,on:'#buy',click:true}]) moves a mouse pointer.\n" +
+        "- m.camera([{zoom:1},{at:2.5,for:1.4,x:36,y:40,zoom:1.5}]) moves the view, x and y in percent of the picture. With on it goes to a thing and shows it large: {at:3,for:1.4,on:'#win-action',zoom:1.8}. m.cursor([{at:1,x:1500,y:900},{at:2,on:'#buy',click:true}]) moves a mouse pointer.\n" +
+        "- m.app('#win',{at:.2}) brings in a whole ui.app or ui.mobile by itself: the window, menu, numbers that count, chart and rows, in about 3 s. m.shine(what,{at:2}) lets a light run over a card or button.\n" +
         "- m.t is the time in the scene, m.p goes from 0 to 1, m.at(start,length,ease) gives 0 to 1 for a value of your own, and m.random(n) always gives the same number for n.\n" +
         "Easing: linear in out inOut soft back spring.\n" +
-        "Classes: center (fills the picture, everything in the middle), row, col, card, glass, pill, button, gradient (coloured words), accent, muted. h1 is 132 px, h2 88, h3 48, p 38.\n" +
-        "Parts, all as HTML text: ui.icon(name,size), ui.browser({id,url,width,height,body}), ui.phone({body}) of 460 by 950 px, ui.stat({id,label,value,change}) with small, strong and em inside, ui.toast({id,icon,title,text}), ui.face({name,size}), ui.chart({id,values,width,height}) with .l-line, .l-area and .l-dot inside, ui.bars({id,values,height}) with .l-bar inside. Each takes class and style too.\n" +
+        "Classes: center (fills the picture, everything in the middle), split (fills the picture, two columns, words left and the thing right), row, col, card, glass, pill, button, gradient (coloured words), accent, muted. h1 is 132 px, h2 88, h3 48, p 38.\n" +
+        "The big parts, all as HTML text. Use them for every product picture, they look like real software:\n" +
+        "- ui.app({id:'win',url,name:'Flowly',icon:'layers',nav:['Overview','Customers','Payments'],active:0,title:'Today',action:'Send report',stats:[{id:'rev',label:'Revenue',value:'$84,250',change:'+24%'}],chart:{title:'This week',change:'+24%',values:[3,4,6,5,8,11]},list:'New payments',rows:[{name:'Nadia Khan',text:'Team plan',value:'$510'}]}) is a complete window of 1560 by 880 px. Give 3 stats, a chart (values for a line or bars for columns) and 3 rows. Its button has the id win-action.\n" +
+        "- ui.mobile({id:'ph',title,label,value:'$12,480',change,chart:{title,bars:[4,6,5,8,12]},rows:[{icon:'check',name,text,value}]}) is the same on a phone of 460 by 950 px. ui.ring({id,value:87,size:560,label}) is a round goal with .l-line and strong inside. ui.logo({id,name,icon,size:180}) is the brand.\n" +
+        "Small parts: ui.icon(name,size), ui.browser({id,url,width,height,body}), ui.phone({body}) of 460 by 950 px, ui.stat({id,label,value,change}) with small, strong and em inside, ui.toast({id,icon,title,text}), ui.face({name,size}), ui.chart({id,values,width,height}) with .l-line, .l-area and .l-dot inside, ui.bars({id,values,height}) with .l-bar inside. Each takes class and style too.\n" +
         "Icons: check bolt chart trend user users bell mail lock search play arrow star heart clock card cart cloud code globe shield spark gear layers calendar chat plus close phone image link.\n"
 
     private const val SAMPLE = "```\n<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Name of the video</title>\n" +

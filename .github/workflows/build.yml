@@ -56,6 +56,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Videos play again. A tap on Play showed only a dark screen on phones, because the video was drawn outside of the visible part. Now it fits the screen, starts by itself even on a slow connection, and shows a play sign when it is paused or over. This also fixes the videos that you have already made. When Claude gets a message in its own way, LimeAI no longer says that it was not taken. And if only the check of a video is missing, the team goes on with the check and does not start again with the first message."
+          body: "Motion graphics videos look much better. The motion kit now has complete app windows and phone apps, rings and logos, new backgrounds with light, surfaces with depth, close-ups that go exactly to the thing that matters, and soft movement. Videos that you have already made look better too. A video can be watched over the whole screen. The second check by Claude goes through: LimeAI no longer sends it all the code when it has the pictures, and tries again by itself when the page loses the text."
           files: release-apk/*.apk
           make_latest: true

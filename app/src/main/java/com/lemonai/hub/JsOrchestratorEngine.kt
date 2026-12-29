@@ -1165,7 +1165,15 @@ object JsOrchestratorEngine {
                     return all.find(seen) || all[0] || null;
                 };
                 const textOf = e => e ? squeeze(e.value !== undefined ? e.value : (e.innerText || e.textContent)) : '';
-                const typed = () => { const t = textOf(findInput()); return t.includes(head) && t.includes(tail); };
+                // A site can change parts of a long text, such as lists and code. Most of it is enough then.
+                const whole = squeeze(promptText), samples = [0, .25, .5, .75, 1].map(p => whole.substr(Math.round(p * Math.max(0, whole.length - 24)), 24));
+                const inBox = () => { const e = findInput(); return !e ? '' : e.value !== undefined ? squeeze(e.value) : squeeze(e.textContent); };
+                const typed = () => {
+                    const t = textOf(findInput());
+                    if (t.includes(head) && t.includes(tail)) return true;
+                    const all = inBox();
+                    return all.includes(head) && all.includes(tail) || whole.length > 400 && all.length > whole.length * .8 && samples.filter(p => all.includes(p)).length >= 3;
+                };
                 // Claude can turn a long text into a card above the box. The message is there all the same.
                 const cards = () => {
                     let box = findInput(), n = 0;
@@ -1254,7 +1262,7 @@ object JsOrchestratorEngine {
                         }
                     }
                     const mineFirst = mine();
-                    let left = false;
+                    let left = false, waited = false;
                     for (let round = 0; round < 4; round++) {
                         if (left && mine() > mineFirst) { job.state = 'SENT'; return; }
                         if (!await until(findInput, 10000)) { job.why = 'no box'; break; }
@@ -1269,7 +1277,10 @@ object JsOrchestratorEngine {
                             if (!holds()) {
                                 // The box was emptied by sending before, so a page that takes no more text is at work on it.
                                 if (left && (busy() || mine() > mineFirst)) { job.state = 'SENT'; return; }
-                                job.why = 'text did not stay'; await sleep(700); continue;
+                                // On a slow phone the site can need a while to draw a long text.
+                                if (round === 3 && !waited && await until(typed, 8000)) { waited = true; round--; }
+                                else { job.why = 'text did not stay, ' + inBox().length + ' of ' + whole.length; await sleep(700); }
+                                continue;
                             }
                         }
                         let gone = false;

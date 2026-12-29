@@ -2600,7 +2600,12 @@ class MainActivity : AppCompatActivity() {
                 val now = if (isVideo(plan)) (filmHere() ?: pageOfVideo())?.let { watch(it, changed) } else null
                 val report = now?.let { Film.seen(it.problems, it.sheets.size) }.orEmpty() + if (changed.isEmpty() || now?.sheets.isNullOrEmpty()) "" else " They show the scenes that were changed: ${changed.joinToString(", ")}."
                 // The rest of a long page is as it was.
-                val news = if (scripts.isEmpty()) MarkdownText.readable(work) else scripts.joinToString("\n\n") { "```js\n$it\n```" }
+                // The pictures show it better than the code, and a long text is hard on the page of the site.
+                val news = when {
+                    scripts.isEmpty() -> MarkdownText.readable(work)
+                    !now?.sheets.isNullOrEmpty() -> Film.wordsOf(fixed.text)
+                    else -> scripts.joinToString("\n\n") { "```js\n$it\n```" }
+                }
                 val checker = engine
                 val makerName = engines[maker].name
                 val checked = getDone(checker, "", whoIsNext(plan, at), canSkip = true, avoid = maker) { who, goOn, own ->
@@ -3001,8 +3006,13 @@ class MainActivity : AppCompatActivity() {
             }
             // The site can have it although it does not look like it. Sending it once more would be worse.
             if (hasArrived(engine, anchor, before, looks = if (left) 10 else 1)) return true
-            // Attached files would be gone after a reload, so the user has to look.
-            if (round == 1 || own.hasFiles) break
+            if (round == 1) break
+            if (own.hasFiles) {
+                // Attached files would be gone after a reload. The page gets a moment, and then one more try as it is.
+                if (left || state != "FAILED") break
+                delay(5000)
+                continue
+            }
             load(own, own.web?.url?.takeIf { chatIdIn(engine, it) != null } ?: pageOf(engine))
             readyPage(engine) ?: return false
             if (engine == EngineConfigStore.IDX_GEMINI) prepareGemini()

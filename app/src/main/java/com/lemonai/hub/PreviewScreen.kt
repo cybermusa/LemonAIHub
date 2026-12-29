@@ -2,9 +2,11 @@ package com.lemonai.hub
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.Dialog
+import androidx.activity.ComponentDialog
+import androidx.activity.addCallback
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.SystemClock
 import android.view.ViewGroup
@@ -19,6 +21,8 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.lemonai.hub.databinding.DialogPreviewBinding
@@ -44,9 +48,11 @@ class PreviewScreen(
         fun fileFor(name: String): Pair<java.io.File, String>?
     }
 
-    private val dialog = Dialog(activity, R.style.Theme_LimeAI)
+    private val dialog = ComponentDialog(activity, R.style.Theme_LimeAI)
     private val v = DialogPreviewBinding.inflate(activity.layoutInflater)
     private val kind = Preview.kindOf(code)
+    private val isFilm = Film.KIT in code.body
+    private var whole = false
     private var web: AwakeWebView? = null
     /** Counts the pictures, so that an old answer of the page is not taken for a new one. */
     private var waiting = 0
@@ -61,6 +67,10 @@ class PreviewScreen(
         v.btnSharePreview.setOnClickListener { host.shareCode(name, code.body) }
         v.btnSaveCode.setOnClickListener { host.saveCode(name, code.body) }
         v.btnReload.setOnClickListener { load() }
+        v.btnWholeScreen.setOnClickListener { wholeScreen(true) }
+        if (isFilm) v.previewBox.setBackgroundColor(android.graphics.Color.BLACK)
+        val back = dialog.onBackPressedDispatcher.addCallback(dialog) { if (whole) wholeScreen(false) else dialog.dismiss() }
+        back.isEnabled = true
         v.btnSavePng.setOnClickListener { askWhatToSave() }
         v.tabPreview.setOnClickListener { show(preview = true) }
         v.tabCode.setOnClickListener { show(preview = false) }
@@ -78,6 +88,7 @@ class PreviewScreen(
             }
         }
         dialog.setOnDismissListener {
+            if (whole) wholeScreen(false)
             endWeb()
             host.closed()
         }
@@ -87,6 +98,25 @@ class PreviewScreen(
     }
 
     fun close() = dialog.dismiss()
+
+    /** A video over the whole screen, on its side when it is wide. The back gesture ends it. */
+    private fun wholeScreen(on: Boolean) {
+        if (whole == on) return
+        whole = on
+        activity.requestedOrientation = when {
+            !on -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            Film.isTall(code.body) -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        listOf(v.previewTop, v.previewTabs, v.previewBottom).forEach { it.isVisible = !on }
+        if (on) v.tvPreviewProblem.isVisible = false
+        val window = dialog.window ?: return
+        v.root.setBackgroundColor(if (on) android.graphics.Color.BLACK else ContextCompat.getColor(activity, R.color.bg))
+        WindowCompat.getInsetsController(window, v.root).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (on) hide(WindowInsetsCompat.Type.systemBars()) else show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     private fun endWeb() {
         waiting++
@@ -99,7 +129,9 @@ class PreviewScreen(
     private fun show(preview: Boolean) {
         v.previewBox.isVisible = preview
         v.codeBox.isVisible = !preview
-        v.btnReload.isVisible = preview
+        // A tap on a video that is over starts it again.
+        v.btnReload.isVisible = preview && !isFilm
+        v.btnWholeScreen.isVisible = preview && isFilm
         listOf(v.tabPreview to preview, v.tabCode to !preview).forEach { (tab, on) ->
             tab.setBackgroundResource(if (on) R.drawable.bg_segment_on else 0)
             tab.setTextColor(ContextCompat.getColor(activity, if (on) R.color.ink else R.color.muted))
@@ -124,10 +156,10 @@ class PreviewScreen(
             useWideViewPort = true
             builtInZoomControls = true
             displayZoomControls = false
-            if (Film.KIT in code.body) textZoom = 100
+            if (isFilm) textZoom = 100
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
-        if (Film.KIT in code.body) {
+        if (isFilm) {
             // A video fits the screen, so there is nothing to scroll.
             wv.isVerticalScrollBarEnabled = false
             wv.isHorizontalScrollBarEnabled = false
