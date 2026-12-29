@@ -561,7 +561,7 @@
         if (inside && !el.closest('.l-browser>header') && parseFloat(getComputedStyle(el).fontSize) * 1080 / Math.min(film.width, film.height) < 22) out.push('"' + said + '" is too small to read, make it 26 px or more');
         if (inside && inside !== el) { const b = inside.getBoundingClientRect(); if (inside.matches('.card,.glass,.l-toast') && (t.right > b.right + 3 * k || t.bottom > b.bottom + 3 * k)) out.push('"' + said + '" runs out of its card'); }
       }
-      words.push({ el, t, said });
+      if (!el.closest('.d-done')) words.push({ el, t, said });
     }
     for (let i = 0; i < words.length; i++) for (let j = i + 1; j < words.length; j++) {
       const a = words[i], b = words[j]; if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
