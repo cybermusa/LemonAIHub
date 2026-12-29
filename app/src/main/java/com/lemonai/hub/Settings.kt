@@ -36,6 +36,9 @@ class Settings(context: Context) {
         get() = prefs.getInt("last_single", EngineConfigStore.IDX_GEMINI)
         set(v) = prefs.edit().putInt("last_single", v).apply()
 
+    /** Every video gets the next number, and with it another arrangement of the designs. */
+    fun nextFilm(): Int = (prefs.getInt("film_number", (0..17).random()) + 1).also { prefs.edit().putInt("film_number", it).apply() }
+
     var userName: String
         get() = prefs.getString("user_name", "").orEmpty()
         set(v) = prefs.edit().putString("user_name", v.trim()).apply()

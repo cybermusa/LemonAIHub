@@ -56,6 +56,6 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Motion graphics videos look much better. The motion kit now has complete app windows and phone apps, rings and logos, new backgrounds with light, surfaces with depth, close-ups that go exactly to the thing that matters, and soft movement. Videos that you have already made look better too. A video can be watched over the whole screen. The second check by Claude goes through: LimeAI no longer sends it all the code when it has the pictures, and tries again by itself when the page loses the text."
+          body: "Videos look designed, and no two look the same. The motion kit has 14 finished scene designs with three arrangements each, so places, sizes, fonts and movement are right by themselves. Claude chooses the scenes and the words, Gemini writes the code, and the next video takes other arrangements. The colours fit the subject, or are the ones you name. For a story, a lesson or a special wish, a scene can still be drawn freely. All scenes come in one answer, which is faster and keeps the phone cooler."
           files: release-apk/*.apk
           make_latest: true

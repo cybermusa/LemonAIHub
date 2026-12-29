@@ -32,7 +32,7 @@ The order stays for the rest of the chat until you say it differently. Teams for
 The AIs of a team also help each other:
 
 - **They ask each other.** An AI that cannot make a picture asks another one for it, and the finished picture goes on to the one that needs it.
-- **You see the plan first.** Ask for a motion graphics video, and Claude plans it scene by scene. The work goes on when you say yes. Claude also makes the first scene as a sample, and Gemini writes the others one by one at the same level. LimeAI runs every scene, takes pictures of it and shows them to Claude, so that mistakes are fixed before you see them.
+- **You see the plan first.** Ask for a motion graphics video, and Claude plans it scene by scene. The work goes on when you say yes. Claude chooses from 14 finished scene designs with three arrangements each and decides the words, the numbers and the colours, and Gemini writes the code. A scene can also be drawn freely. LimeAI runs every scene, takes pictures of it and shows them to Claude, so that mistakes are fixed before you see them.
 - **A limit is no end.** When an AI reaches its message limit in the middle, another one goes on from there with everything that is done so far.
 
 ## Highlights

@@ -2352,9 +2352,10 @@ class MainActivity : AppCompatActivity() {
     private fun sheetsOf(seen: Screening.Result?) = seen?.sheets.orEmpty().map { StagedAttachment(Uri.fromFile(it), it.name, "image/jpeg") }
 
     /**
-     * Writes the scenes that are missing, one message each, or changes a complete video. Every scene
-     * runs once before the next one, and its maker corrects it when something is wrong. [first] makes the
-     * message with everything that the AI has to know. Returns null when the AI cannot go on.
+     * Writes the scenes that are missing, or changes a complete video. Scenes with finished designs come
+     * in one message. The others come one by one, and every scene runs once before the next one. The
+     * maker corrects what is wrong. [first] makes the message with everything that the AI has to know.
+     * Returns null when the AI cannot go on.
      */
     private suspend fun makeFilm(engine: Int, next: String, canSkip: Boolean, first: suspend (more: String) -> String?): String? {
         val run = work ?: return null
@@ -2371,11 +2372,40 @@ class MainActivity : AppCompatActivity() {
         // A page that ran before the new scene and does not run with it has a mistake in that scene.
         fun problemsOf(seen: Screening.Result?) = seen?.problems ?: if (start == null) emptyList() else listOf("The page of the video does not run any more with this scene in it.")
         var known = start?.problems.orEmpty().toSet()
-        for ((i, scene) in todo.withIndex()) {
+        val together = Film.hasDesigns(page)
+        if (together) {
+            fun begin() = beginLive(engine, (if (todo.size == 1) "The last scene" else "${todo.size} scenes") + if (next.isEmpty()) "" else ". $next", canSkip)
+            begin()
+            val names = todo.map { it.name }.toSet()
+            // Only what was missing, so that a sample that came along changes nothing.
+            fun only(reply: String) = Film.scriptsIn(reply).filter { s -> Film.made(s).any { it in names } }
+            val scripts = only(first(Film.allOrder(todo)) ?: return null)
+            if (scripts.isEmpty() && !run.skipped && diagnoseEngine(engine).rateLimited) {
+                run.problem = "message limit"
+                return null
+            }
+            if (scripts.isNotEmpty()) {
+                page = Film.put(page, scripts)
+                run.keep?.invoke(Film.message(page))
+                val problems = if (run.skipped) emptyList() else problemsOf(screen(page, pictures = false)).filter { p -> p !in known && Film.missing(page).isEmpty() }
+                if (problems.isNotEmpty()) {
+                    begin()
+                    val fixed = only(sendAndWaitForReply(engine, Film.repairAll(problems, todo.size)) ?: return null)
+                    if (fixed.isNotEmpty()) {
+                        val second = Film.put(page, fixed)
+                        if (problemsOf(screen(second, pictures = false)).size <= problems.size) page = second
+                        run.keep?.invoke(Film.message(page))
+                    }
+                }
+            }
+            if (run.skipped || Film.missing(page).isEmpty()) return Film.message(page) + "\n\n${Crew.END}"
+            known = screen(page, pictures = false)?.problems.orEmpty().toSet()
+        }
+        for ((i, scene) in Film.missing(page).withIndex()) {
             val at = all.indexOf(scene) + 1
             fun begin() = beginLive(engine, "Scene $at of ${all.size}" + if (next.isEmpty()) "" else ". $next", canSkip)
             begin()
-            var reply = (if (i == 0) first(Film.firstOrder(scene)) else sendAndWaitForReply(engine, Film.nextOrder(scene, at, at == all.size))) ?: return null
+            var reply = (if (i == 0 && !together) first(Film.firstOrder(scene)) else sendAndWaitForReply(engine, Film.nextOrder(scene, at, at == all.size))) ?: return null
             var scripts = Film.scriptsIn(reply)
             if (scripts.isEmpty() && !run.skipped) {
                 if (diagnoseEngine(engine).rateLimited) {
@@ -2537,6 +2567,8 @@ class MainActivity : AppCompatActivity() {
             }
             var text = Crew.tagged(done.text)
             var engine = done.engine
+            // An AI can copy the number of an earlier video in this chat.
+            if (isVideo(plan) && !step.checks && Film.pageIn(text) != null && (!Film.isNumbered(text) || at == 0 && filmHere()?.let { Film.missing(it).isEmpty() } == true)) text = Film.numbered(text, settings.nextFilm())
             answers += text
             val waits = step.shows && at < plan.lastIndex && ASK !in text
             addPart(engine, text.replace(NEEDS_FIX_AT_START, "") + if (waits) Crew.PLAN_CARD else "", step.part, done.who)

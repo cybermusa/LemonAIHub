@@ -97,70 +97,89 @@ object Film {
 
     private const val VOICE = "If the user sent a voiceover, an SRT file or times, every scene and every word on the screen follows those exact times, and no word is seen before it is spoken. "
 
-    private const val LEVEL = "\n\nTHE LEVEL. It has to look like the launch video of a leading software company, not like a slide show:\n" +
-        "- One idea in each scene, and one thing that is clearly the biggest and fills the picture: a window at least 1500 px wide, a phone at least 900 px high, a headline of 130 to 190 px. A headline has 2 to 5 words. Keep 90 px free at the edges.\n" +
-        "- Show the product. At least half of the scenes show ui.app, ui.mobile, a chart or a ring with believable names and numbers in the language of the video, and something happens in it: a cursor presses the button, a toast answers, a number jumps. Never only words on a background, never plain boxes, never an emoji.\n" +
-        "- Use the camera like a film: show the whole window, and then go close to the one thing that matters with m.camera and on, zoom 1.6 to 2.2, so that it can be read on a phone.\n" +
-        "- It is watched on a phone. No words under 34 px, and what matters is 60 px or more.\n" +
-        "- Rhythm: scenes of 2.5 to 5 s, something new every 0.5 to 0.8 s, and nothing stands still. Things come in one after the other, 0.06 to 0.15 s apart, fast at first and then softly.\n" +
-        "- Depth: a window or phone with a small tilt that turns slowly, a toast that floats in front, light behind. One accent colour, used for what matters.\n" +
-        "- Every scene has another composition: centred, split in two, a close-up, a wide view. Two or three kinds of transitions, mostly zoom, push and blur.\n" +
-        "- The first second shows the strongest picture, and the last scene has ui.logo and one button.\n" +
-        "- Words are on the screen long enough to be read twice.\n"
+    /** The finished designs of the kit. Kept in step with assets/lime-motion.js. */
+    private const val DESIGNS = "\n\nTHE KIT. The page loads $KIT, which LimeAI puts beside it. It has finished designs, made by a designer: places, sizes, fonts and movement are right already, and every design has several arrangements that change from video to video. You choose the design, and you write the words and numbers.\n" +
+        "Lime.video({width:1920,height:1080,style:'midnight',lang:'en',colours:{bg:'#07080f',accent:'#7c86ff',accent2:'#c48bff'}}); is the look of the video. 1080 by 1920 is for Reels, Shorts and TikTok. " +
+        "style brings fonts, colours and light: midnight (dark violet), sky (bright blue), aurora (dark green), ember (dark and warm), paper (bright and warm), lime (black and fresh green). " +
+        "With colours you set your own, as #hex, and everything else follows from these three. Use the colours of the user or the brand. If none are named, choose those that fit the subject: warm ones for food, blue for a bank, green for nature, bright ones for children. Give no fonts and no css.\n" +
+        "Lime.scene({name:'hook',use:'title',start:0,end:3,kicker:'New',title:'Numbers, *finally clear*',text:'One dashboard for the whole team'}); name is one word, use is the design. Words between stars get the colours. The designs and what they take, an item is {icon,title,text}:\n" +
+        "- title: kicker, title, text, icon. The opening.\n" +
+        "- words: words:['No paper','No stress','Just Flowly']. 2 to 5 strong words, one after the other, about 0.9 s each.\n" +
+        "- problem: title, items (4). What annoys people today, as messages that fly in.\n" +
+        "- app: title, app:{name,icon,nav:['Overview','Customers','Payments'],title:'Today',action:'Send report',stats:[{label,value:'$84,250',change:'+24%'}],chart:{title,change,values:[3,4,6,5,8,11]},list:'New payments',rows:[{name:'Nadia Khan',text:'Team plan',value:'$510'}]}, focus:'action|number|chart|rows', done:{title:'Report sent',text:'3 people got it'}. The product in a window: 3 stats, a chart, 3 rows. The camera goes close to focus. With action the button is pressed and done appears. Needs 5 s.\n" +
+        "- phone: kicker, title, text, phone:{title,label,value:'$12,480',change,chart:{title,bars:[4,6,5,8,12]},rows:[{icon,name,text,value}]}, notes (2 items). The product on a phone. 3.6 s.\n" +
+        "- number: label, value:'32 hours', text, values. One great number that counts up.\n" +
+        "- cards: title, items (3 or 4). What it can do.\n" +
+        "- steps: title, items (3, without icon). How it works.\n" +
+        "- compare: title, before:{title,items:['','','']}, after:{title,items:['','','']}. Short lines that answer each other.\n" +
+        "- quote: text, person, role. Only words that the user gave you.\n" +
+        "- orbit: kicker, title, text, icon, icons:['mail','card','users','chart','bell','calendar']. Everything that is connected.\n" +
+        "- chart: title, value, change, values for a line or bars for columns (6 to 9).\n" +
+        "- goal: kicker, title, text, value:87, label. A percentage.\n" +
+        "- end: brand, icon, title, button, url. The last scene.\n" +
+        "Icons: check bolt chart trend user users bell mail lock search play arrow star heart clock card cart cloud code globe shield spark gear layers calendar chat plus close phone image link.\n" +
+        "What makes it good: 5 to 8 scenes of 2.6 to 5 s, a clear story from the problem to the answer to the button, and never the same design twice in a row. A title has 2 to 5 words and is said the way people talk. A text has up to 8 words, an item title 1 to 3. Names and numbers in the product are believable, fit together and are in the language of the video. Do not claim facts about a real company that the user did not give you. No emoji.\n"
 
-    /** How the kit is used. Kept in step with assets/lime-motion.js. */
-    private const val GUIDE = "\n\nTHE MOTION KIT. The page loads $KIT, which LimeAI puts beside it. It draws every moment from the time alone, loads the fonts, scales the stage to the screen and gives window.duration and window.renderAt(seconds). " +
-        "Use no other library, no timers, no requestAnimationFrame, no CSS animation or transition, and no Math.random or Date.\n" +
-        "Lime.video({width:1920,height:1080,font:'Inter',fonts:['Another Google font'],lang:'en',colours:{bg,ink,muted,accent,accent2,card,line,good},background:{glow:['#6d7cff66','#b57bff55'],pattern:'none|grid|dots|beams|horizon',grain:.35,shade:.34},css:'rules for the whole video'}); " +
-        "beams are rays of light from above, horizon is a glowing curve over the lowest quarter, so keep words above 70% of the height there. All sizes are pixels of this stage. Colours are written as #hex and are there in CSS as var(--bg), var(--ink), var(--muted), var(--accent), var(--accent2), var(--card), var(--line), var(--good). Light colours work as well as dark ones.\n" +
-        "Lime.scene({name:'hook',start:0,end:4,into:'zoom',html:ui=>`...`,draw(m){...}}); name is one word. into is how it comes in over the scene before: cut, fade, blur, zoom, push, rise, wipe or iris (0.7 s). html is the finished look of the scene, as it stands when everything has arrived. draw(m) moves it there.\n" +
-        "In draw every time is in seconds from the start of the scene. [what] is a CSS selector inside the scene.\n" +
-        "- m.to(what,{at:.4,for:.8,ease:'out',stagger:.08,from:{y:60,opacity:0},to:{...}}) Without to it goes to the finished look. Values: x y scale scaleX scaleY rotate tiltX tiltY opacity blur bright glow hideLeft hideRight hideTop hideBottom (percent hidden), and CSS such as width or color. Call it again for a later movement of the same thing.\n" +
-        "- m.text(what,{at:.3,style:'rise|mask|blur|pop|type',by:'words|letters|lines',stagger:.06,for:.9}) brings in words one after the other. m.leave(what,{at:3.2,for:.5}) takes something away.\n" +
-        "- m.count(what,{at:1,for:1.6,from:0,to:84250,prefix:'$',suffix:'',decimals:0}) counts. m.line('path',{at:.5,for:1.2}) draws lines of an SVG. m.float(what,{y:10,every:5}) lets something hover.\n" +
-        "- m.camera([{zoom:1},{at:2.5,for:1.4,x:36,y:40,zoom:1.5}]) moves the view, x and y in percent of the picture. With on it goes to a thing and shows it large: {at:3,for:1.4,on:'#win-action',zoom:1.8}. m.cursor([{at:1,x:1500,y:900},{at:2,on:'#buy',click:true}]) moves a mouse pointer.\n" +
-        "- m.app('#win',{at:.2}) brings in a whole ui.app or ui.mobile by itself: the window, menu, numbers that count, chart and rows, in about 3 s. m.shine(what,{at:2}) lets a light run over a card or button.\n" +
-        "- m.t is the time in the scene, m.p goes from 0 to 1, m.at(start,length,ease) gives 0 to 1 for a value of your own, and m.random(n) always gives the same number for n.\n" +
-        "Easing: linear in out inOut soft back spring.\n" +
-        "Classes: center (fills the picture, everything in the middle), split (fills the picture, two columns, words left and the thing right), row, col, card, glass, pill, button, gradient (coloured words), accent, muted. h1 is 132 px, h2 88, h3 48, p 38.\n" +
-        "The big parts, all as HTML text. Use them for every product picture, they look like real software:\n" +
-        "- ui.app({id:'win',url,name:'Flowly',icon:'layers',nav:['Overview','Customers','Payments'],active:0,title:'Today',action:'Send report',stats:[{id:'rev',label:'Revenue',value:'$84,250',change:'+24%'}],chart:{title:'This week',change:'+24%',values:[3,4,6,5,8,11]},list:'New payments',rows:[{name:'Nadia Khan',text:'Team plan',value:'$510'}]}) is a complete window of 1560 by 880 px. Give 3 stats, a chart (values for a line or bars for columns) and 3 rows. Its button has the id win-action.\n" +
-        "- ui.mobile({id:'ph',title,label,value:'$12,480',change,chart:{title,bars:[4,6,5,8,12]},rows:[{icon:'check',name,text,value}]}) is the same on a phone of 460 by 950 px. ui.ring({id,value:87,size:560,label}) is a round goal with .l-line and strong inside. ui.logo({id,name,icon,size:180}) is the brand.\n" +
-        "Small parts: ui.icon(name,size), ui.browser({id,url,width,height,body}), ui.phone({body}) of 460 by 950 px, ui.stat({id,label,value,change}) with small, strong and em inside, ui.toast({id,icon,title,text}), ui.face({name,size}), ui.chart({id,values,width,height}) with .l-line, .l-area and .l-dot inside, ui.bars({id,values,height}) with .l-bar inside. Each takes class and style too.\n" +
-        "Icons: check bolt chart trend user users bell mail lock search play arrow star heart clock card cart cloud code globe shield spark gear layers calendar chat plus close phone image link.\n"
+    /** Scenes that are drawn freely. Kept in step with assets/lime-motion.js. */
+    private const val GUIDE = "\nA SCENE OF YOUR OWN is for what no design can show, such as a story, a figure, a map, a lesson or a special wish of the user. Then leave out use and draw it:\n" +
+        "Lime.scene({name:'river',start:0,end:4,into:'zoom',html:ui=>`...`,draw(m){...}}); html is the finished look of the scene, as it stands when everything has arrived, with inline SVG for drawings. draw(m) moves it there. into is cut, fade, blur, zoom, push, rise, wipe or iris. It draws every moment from the time alone: no other library, no timers, no CSS animation, no Math.random or Date. " +
+        "All sizes are pixels of the stage, colours are var(--bg), var(--ink), var(--muted), var(--accent), var(--accent2), var(--card), var(--line). Times are seconds from the start of the scene, what is a CSS selector.\n" +
+        "- m.to(what,{at:.4,for:.8,ease:'out|inOut|soft|back|spring|linear',stagger:.08,from:{y:60,opacity:0},to:{...}}) with x y scale scaleX scaleY rotate tiltX tiltY opacity blur glow, and CSS such as width. Without to it goes to the finished look. m.leave(what,{at,for}).\n" +
+        "- m.text(what,{at,style:'rise|mask|blur|pop|type'}), m.count(what,{at,for,from:0,to:84250,prefix,suffix}), m.line('path',{at,for}) draws a line, m.float(what,{y:10,every:5}), m.shine(what,{at}).\n" +
+        "- m.camera([{zoom:1},{at:2.5,for:1.4,on:'#house',zoom:1.6}]), m.cursor([{at:1,x:1500,y:900},{at:2,on:'#buy',click:true}]). m.t is the time, m.at(start,length) gives 0 to 1.\n" +
+        "Classes: center, split (two columns), row, col, card, glass, pill, button, gradient, muted. h1 is 132 px, h2 88, h3 48, p 38. Parts: ui.icon(name,size), ui.app({id,...}) and ui.mobile({id,...}) as above, which m.app('#id',{at:.2}) brings in, ui.ring({id,value,size}), ui.chart({id,values,width,height}), ui.bars({id,values,height}), ui.logo({id,name,icon,size}), ui.toast({id,icon,title,text}).\n" +
+        "One thing is clearly the biggest and fills the picture. No words under 34 px, 90 px free at the edges, something new every 0.6 s, and nothing stands still. No font and no letter-spacing of your own.\n"
 
     private const val SAMPLE = "```\n<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Name of the video</title>\n" +
-        "<!-- SCENES: hook 0-4 | app 4-10 | end 10-14 -->\n<script src=\"$KIT\"></script></head><body>\n<script>Lime.video({ ... });</script>\n" +
-        "<script data-scene=\"hook\">\nLime.scene({name:'hook',start:0,end:4,html:ui=>`<div class=\"center\"><div class=\"pill\" id=\"tag\">New</div><h1 style=\"margin-top:44px\">Numbers, <span class=\"gradient\">finally clear</span></h1></div>`,\n" +
-        " draw(m){ m.to('#tag',{at:.2,from:{y:30,opacity:0}}); m.text('h1',{at:.4,style:'mask'}); m.camera([{zoom:1},{at:0,for:4,zoom:1.05,ease:'linear'}]); }});\n</script></body></html>\n```\n"
+        "<!-- SCENES: hook 0-3 | app 3-8 | end 8-11.4 -->\n<script src=\"$KIT\"></script></head><body>\n<script>Lime.video({ ... });</script>\n" +
+        "<script data-scene=\"hook\">\nLime.scene({ name:'hook', use:'title', start:0, end:3, ... });\n</script></body></html>\n```\n"
 
     private const val PLACE = "Write the code as a normal code block in the answer itself, not in Canvas, not as an artifact and not as a file. "
 
     val PLAN = "You are the director of a professional motion graphics video. Your answer has two parts.\n" +
-        "1. The plan, short and clear, because the user reads it before the work goes on: the idea, the length, the style, and for every scene its name, its start and end in seconds, what is seen, how it moves, the exact words on the screen and how it goes over to the next scene. $VOICE" +
-        "Ask for a picture only where a drawn one is not enough, all in one style.\n" +
-        "2. One code block with the page of the video: the colours, the fonts and the background, the list of all scenes in the comment SCENES, and the complete code of the first scene only. " +
-        "The first scene is the sample that the next AI has to match in every other scene, so make it as beautiful as you can, and draw it with code alone. Do not write the other scenes. " + PLACE +
-        "This is the form:\n\n" + SAMPLE + LEVEL + GUIDE
+        "1. The plan, short and clear, because the user reads it before the work goes on: the idea, the length, the colours and why they fit, and for every scene its name, its start and end in seconds, its design, and the exact words and numbers on the screen. $VOICE" +
+        "The next AI only fills in what you decide, so leave nothing open. Ask for a picture only if the user wants one.\n" +
+        "2. One code block with the page of the video: Lime.video, the list of all scenes in the comment SCENES, and the code of the first scene only. Do not write the other scenes. " + PLACE +
+        "This is the form:\n\n" + SAMPLE + DESIGNS + GUIDE
 
     /** The whole video at once, when the plan came without a page. */
     val CODE = "Write the complete code of the video as one HTML page with every scene, exactly as planned. $VOICE" + PLACE +
-        "Use the pictures by their exact file names, as files beside the page. This is the form, with a script of its own for every scene:\n\n" + SAMPLE + LEVEL + GUIDE
+        "Use the pictures by their exact file names, as files beside the page. This is the form, with a script of its own for every scene:\n\n" + SAMPLE + DESIGNS + GUIDE
 
-    val SCENES = "The page in the plan has the look of the video and its first scene. That scene is the level that every other one has to reach: the same colours, fonts, sizes, depth and rhythm. " +
-        "You write the other scenes, one in each answer, and LimeAI puts them into the page and tells you which one comes next. " +
-        "So take all the time that one scene needs. $VOICE" + PLACE + "Use the pictures by their exact file names, as files beside the page." + LEVEL + GUIDE
+    val SCENES = "The page in the plan has the look of the video and its first scene. You write the other scenes exactly as the plan has them: the design, the words, the numbers and the times. LimeAI puts them into the page. " +
+        "Use a design for every scene that a design can show, and add no html, css, fonts or sizes to it. $VOICE" + PLACE + "Use the pictures by their exact file names, as files beside the page." + DESIGNS + GUIDE
 
-    val CHANGE_SHORT = "The page of the video exists already. Change it as the user wants, and nothing else. If the user names no change, make the weakest scenes better. " + scenesOnly("changes") + PLACE
+    val CHANGE_SHORT = "The page of the video exists already. Change it as the user wants, and nothing else. If the user names no change, make the weakest scenes better. " +
+        "look:1, look:2 or look:3 in a scene with a design gives it another arrangement. " + scenesOnly("changes") + PLACE
 
-    val CHANGE = CHANGE_SHORT + LEVEL + GUIDE
+    val CHANGE = CHANGE_SHORT + DESIGNS + GUIDE
 
     const val CHECK = "You are the art director, and you are strict. The attached pictures show every scene as it really looks, each at two moments, with its name and its time. Look at every single one. " +
-        "Does it look like the launch video of a leading software company? Is something empty, crowded, too small, cut off, badly placed or plain? Are the scenes of one kind with the first one, and are the words, times and pictures those of the plan? " +
-        "For everything that has to change, name the scene and say exactly how it should be instead, with numbers for size, place, colour and time. Leave alone what is good."
+        "Does it look like the launch video of a leading company? Is something empty, crowded, too small, cut off, badly placed or plain? Are the words short, right and well said, do the numbers fit together, and are the words, times and pictures those of the plan? " +
+        "Scenes with use have finished designs: ask there for other words, other numbers, another design, or another arrangement with look:1, look:2 or look:3, not for sizes and places. " +
+        "For everything that has to change, name the scene and say exactly how it should be instead. Leave alone what is good."
 
     private fun scenesOnly(verb: String) = "Send only the scenes that you ${if (verb == "changes") "change" else verb}, each one whole as a Lime.scene call with its old name, in a code block of its own. LimeAI puts them into the page in place of the old ones. " +
         "For colours, fonts or the background send a new Lime.video call. "
+
+    private val design = Regex("\\buse[\"']?\\s*:\\s*[\"'`]\\w")
+
+    /** Scenes with finished designs are short, so they fit into one answer. */
+    fun hasDesigns(page: String) = design.containsMatchIn(page)
+
+    private val number = Regex("([{,]\\s*)[\"']?seed[\"']?\\s*:\\s*\\d+\\s*,?")
+    private val videoCall = Regex("\\bLime\\s*\\.\\s*video\\s*\\(\\s*\\{")
+
+    fun isNumbered(text: String) = number.containsMatchIn(text)
+
+    /** The number decides which arrangements the designs take, so that one video does not look like the one before. */
+    fun numbered(text: String, n: Int): String =
+        videoCall.find(number.replace(text) { it.groupValues[1] })?.let { m -> number.replace(text) { it.groupValues[1] }.replaceRange(m.range, "Lime.video({seed:$n,") } ?: text
+
+    fun allOrder(todo: List<Scene>) = "\n\nNow write ${if (todo.size == 1) "the scene that is missing" else "all ${todo.size} scenes that are missing"}: ${todo.joinToString(", ") { "\"${it.name}\" (${it.times})" }}. Every one is a Lime.scene call in a code block of its own. Write nothing else."
+
+    fun repairAll(problems: List<String>, at: Int) = "LimeAI ran the video and found this:\n\n${problems.joinToString("\n") { "- $it" }}\n\n" +
+        "Correct it. In a scene with a design, fewer and shorter words help, or another design. Send every scene that you change again, whole, each as a Lime.scene call in a code block of its own. Write nothing else.${Crew.HOW_TO_END}\n[Scenes-fix-$at]"
 
     fun firstOrder(s: Scene) = "\n\nNow write only the scene \"${s.name}\", ${s.times}, as one code block with one Lime.scene call. Write nothing else."
 
