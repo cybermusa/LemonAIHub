@@ -132,7 +132,9 @@ object Film {
         "You write the other scenes, one in each answer, and LimeAI puts them into the page and tells you which one comes next. " +
         "So take all the time that one scene needs. $VOICE" + PLACE + "Use the pictures by their exact file names, as files beside the page." + LEVEL + GUIDE
 
-    val CHANGE = "The page of the video exists already. Change it as the user wants, and nothing else. If the user names no change, make the weakest scenes better. " + scenesOnly("changes") + PLACE + LEVEL + GUIDE
+    val CHANGE_SHORT = "The page of the video exists already. Change it as the user wants, and nothing else. If the user names no change, make the weakest scenes better. " + scenesOnly("changes") + PLACE
+
+    val CHANGE = CHANGE_SHORT + LEVEL + GUIDE
 
     const val CHECK = "You are the art director, and you are strict. The attached pictures show every scene as it really looks, each at two moments, with its name and its time. Look at every single one. " +
         "Does it look like the launch video of a leading software company? Is something empty, crowded, too small, cut off, badly placed or plain? Are the scenes of one kind with the first one, and are the words, times and pictures those of the plan? " +

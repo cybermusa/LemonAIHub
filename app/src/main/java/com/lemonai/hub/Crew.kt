@@ -33,11 +33,13 @@ object Crew {
     const val HOW_TO_END = "\nWrite $END alone on the very last line of your answer, so that it is clear that nothing is missing."
 
     /** What an AI has to know for its part in a motion graphics video. */
-    fun videoBrief(step: TeamOrder.Step, first: Boolean, page: String?): String = when {
+    fun videoBrief(step: TeamOrder.Step, first: Boolean, page: String?, knows: Boolean = false): String = when {
         step.checks -> Film.CHECK
         first -> Film.PLAN
         page == null -> Film.CODE
-        else -> if (Film.missing(page).isEmpty()) Film.CHANGE else Film.SCENES
+        Film.missing(page).isNotEmpty() -> Film.SCENES
+        // It has written scenes in this chat before, so it knows how.
+        else -> if (knows) Film.CHANGE_SHORT else Film.CHANGE
     }
 
     /** These steps make a motion graphics video, whoever does them. */

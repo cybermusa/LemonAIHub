@@ -2091,7 +2091,8 @@ class MainActivity : AppCompatActivity() {
     /** The chat up to now as text, or as a file on the page when it is long. */
     private suspend fun chatFor(engine: Int): String {
         val before = unseenBy(engine)
-        if (before.length <= MAX_INLINE) return before
+        // Claude does not keep a very long text in its box.
+        if (before.length <= if (engine == EngineConfigStore.IDX_CLAUDE) MAX_CLAUDE else MAX_INLINE) return before
         val file = withContext(Dispatchers.IO) { workFile("chat-so-far.md").apply { writeText(before) } }
         injectLocalFileIntoWebView(engine, file, "text/markdown")
         delay(1500)
@@ -2122,7 +2123,7 @@ class MainActivity : AppCompatActivity() {
                     append(" Your whole answer goes to $other by itself right after this. So write out in full what $other needs, and do not ask the user to copy or open anything.")
                 }
                 if (at > 0 && !step.checks) append(" Use what the others wrote below. A prompt that was written for you is your task: carry it out now and give the user the result.")
-                if (isVideo(plan)) append("\n").append(Crew.videoBrief(step, at == 0, filmHere()))
+                if (isVideo(plan)) append("\n").append(Crew.videoBrief(step, at == 0, filmHere(), knows = thisChat.messages.any { it.engine == engine && !it.helps && at > 0 && Film.KIT in it.text }))
                 if (step.checks && maker >= 0) {
                     append("\nYou look at the work of ${engines[maker].name}. If something in it has to be fixed, start your answer with $NEEDS_FIX and list every fix. ")
                     append("${engines[maker].name} then fixes it and you look again. If all is well, leave that word out and tell the user your result.")
@@ -2154,6 +2155,12 @@ class MainActivity : AppCompatActivity() {
 
     /** Every chat has its own place for files that are only passed on. */
     private fun workFile(name: String) = File(File(cacheDir, "work/${thisChat.id}").apply { mkdirs() }, name)
+
+    /** A short message that is about this AI and no other one. */
+    private fun onlyNames(text: String, engine: Int): Boolean {
+        val words = text.split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.isNotEmpty() }
+        return words.size <= 14 && words.map(TeamOrder::engineOf).filter { it >= 0 }.distinct() == listOf(engine)
+    }
 
     private fun needsFix(reply: String) = NEEDS_FIX.trimEnd(':') in reply.take(60).uppercase()
 
@@ -2473,6 +2480,7 @@ class MainActivity : AppCompatActivity() {
         val again = partsOf(thisChat.messages.drop(maxOf(0, current))).isNotEmpty()
         val open = partsOf(thisChat.messages).lastOrNull()?.takeIf { ordered.isEmpty() && it.summary.endsWith(UNFINISHED) && (again || Crew.isYes(userPrompt)) && stepOf(it) >= 0 }
         val shown = last?.takeIf { ordered.isEmpty() && Crew.PLAN_QUESTION in it.text }
+        val unchecked = ordered.isEmpty() && last != null && stepOf(last).let { it >= 0 && !plan[it].checks && plan.getOrNull(it + 1)?.checks == true }
         val agreed = shown?.takeIf { open == null && Crew.isYes(userPrompt) }
         val first = when {
             ordered.isNotEmpty() -> 0
@@ -2480,6 +2488,8 @@ class MainActivity : AppCompatActivity() {
             agreed != null -> minOf(stepOf(agreed) + 1, plan.lastIndex)
             // An AI that asked something back gets this message, and the order goes on from there.
             last != null && ASK in last.text -> maxOf(0, stepOf(last))
+            // The work is done, only the check of it is missing.
+            unchecked && (Crew.isYes(userPrompt) || onlyNames(userPrompt, plan[stepOf(last!!) + 1].engine)) -> stepOf(last) + 1
             // A change to something that exists needs no new plan.
             plan[0].shows && !newVideo && before.any { stepOf(it) > 0 } -> 1
             else -> 0
@@ -2501,6 +2511,8 @@ class MainActivity : AppCompatActivity() {
                     sendAndWaitForReply(engine, partRequest(plan, at, engine, userPrompt + news.note, maker, github, passed, more))?.also { projectSeenBy(engine) }
                 }
                 if (own) return@getDone goOnWithOwn(engine, goOn)
+                // It may have answered after all, when the app had given up.
+                if (step.checks && at == first && engine == step.engine && !asked) lateAnswer(engine)?.let { return@getDone it }
                 val answering = asked && engine == step.engine
                 val news = if (answering) ProjectNews() else projectNews(engine)
                 val passed = if (answering) emptyList() else filesFor(engine, step.checks) + sheetsOf(seen)
@@ -2514,7 +2526,10 @@ class MainActivity : AppCompatActivity() {
             }
             if (done == null) {
                 // A check that did not happen does not make the work before it worthless.
-                if (step.checks) continue
+                if (step.checks) {
+                    addStatus("Everything is ready, only the check by ${engines[step.engine].name} is missing. Write \"go on\", and it gets another try.")
+                    continue
+                }
                 return answers.ifEmpty { null }
             }
             var text = Crew.tagged(done.text)
@@ -2979,6 +2994,8 @@ class MainActivity : AppCompatActivity() {
                 delay(1000)
                 if (readSnapshot(page, engine, anchor).asked > before.asked) return true
             }
+            // The site can have it although it does not look like it. Sending it once more would be worse.
+            if (hasArrived(engine, anchor, before)) return true
             // Attached files would be gone after a reload, so the user has to look.
             if (round == 1 || own.hasFiles) break
             load(own, own.web?.url?.takeIf { chatIdIn(engine, it) != null } ?: pageOf(engine))
@@ -2987,6 +3004,32 @@ class MainActivity : AppCompatActivity() {
         }
         reportProblem(engine, problemIn(diagnoseEngine(engine)) ?: "did not take the message${if (why.isEmpty()) "" else " ($why)"}. Tap Open to see its page, or send it again.")
         return false
+    }
+
+    private suspend fun hasArrived(engine: Int, anchor: String, before: ResponseSnapshot): Boolean {
+        repeat(8) {
+            val now = web(engine)?.let { readSnapshot(it, engine, anchor, before.asked) } ?: return false
+            if (now.asked > before.asked || now.count > before.count || now.streaming) {
+                page(engine)?.hasFiles = false
+                return true
+            }
+            delay(1000)
+        }
+        return false
+    }
+
+    /** An answer that came after the app had given up on it, or that is still being written. */
+    private suspend fun lateAnswer(engine: Int): String? {
+        val wv = readyPage(engine) ?: return null
+        val letters = Regex("[^\\p{L}\\p{M}\\p{N}]+")
+        fun bare(t: String) = letters.replace(MarkdownText.readable(t), "").take(80)
+        val now = readSnapshot(wv, engine, "")
+        val known = thisChat.messages.filter { it.engine == engine && !it.isStatus }.map { bare(it.text.replace(NEEDS_FIX_AT_START, "")) }.toSet()
+        fun isKnown(t: String) = bare(t.replace(NEEDS_FIX_AT_START, "")).let { it.isEmpty() || it in known }
+        if (isKnown(now.text) && !now.streaming) return null
+        val got = waitForReply(engine, "", if (isKnown(now.text)) now else ResponseSnapshot())?.takeIf { !it.stuck && !isKnown(it.text) } ?: return null
+        rememberPage(engine)
+        return keepPictures(wv, got.text, "")
     }
 
     /** Saves the pictures of an answer on the phone and puts their names into the text. */
@@ -5632,6 +5675,7 @@ class MainActivity : AppCompatActivity() {
 
         /** Longer talk between the AIs goes along as a file. */
         const val MAX_INLINE = 40_000
+        const val MAX_CLAUDE = 8_000
         const val MAX_PICTURES = 20
 
         /** A picture as the page script writes it, with the size at the end. */

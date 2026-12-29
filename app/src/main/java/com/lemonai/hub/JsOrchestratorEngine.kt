@@ -1165,7 +1165,19 @@ object JsOrchestratorEngine {
                     return all.find(seen) || all[0] || null;
                 };
                 const textOf = e => e ? squeeze(e.value !== undefined ? e.value : (e.innerText || e.textContent)) : '';
-                const holds = () => { const t = textOf(findInput()); return t.includes(head) && t.includes(tail); };
+                const typed = () => { const t = textOf(findInput()); return t.includes(head) && t.includes(tail); };
+                // Claude can turn a long text into a card above the box. The message is there all the same.
+                const cards = () => {
+                    let box = findInput(), n = 0;
+                    for (let i = 0; box && box.parentElement && i < 7 && !box.parentElement.matches('main,body') && !box.querySelector('[data-testid="user-message"]'); i++) box = box.parentElement;
+                    if (!box || box.querySelector('[data-testid="user-message"]')) return 0;
+                    for (const e of box.querySelectorAll('[data-testid],button,h3,p,span,div')) if (!e.children.length && /^pasted(?: (?:text|content))?$/i.test((e.textContent || '').trim())) n++;
+                    return n;
+                };
+                let carded = 0;
+                const holds = () => typed() || carded > 0 && cards() >= carded;
+                const MINE = 'user-query,[data-message-author-role="user"],[data-turn="user"],[data-testid="user-message"],[data-user-message-bubble]';
+                const mine = () => document.querySelectorAll(MINE).length;
                 const type = (el, way) => {
                     el.focus();
                     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -1241,15 +1253,24 @@ object JsOrchestratorEngine {
                             if (await until(() => !open(), 6000)) { job.state = 'SENT'; return; }
                         }
                     }
+                    const mineFirst = mine();
+                    let left = false;
                     for (let round = 0; round < 4; round++) {
+                        if (left && mine() > mineFirst) { job.state = 'SENT'; return; }
                         if (!await until(findInput, 10000)) { job.why = 'no box'; break; }
                         const before = shown(), url = location.href, wasBusy = busy();
                         if (!holds()) {
+                            const had = cards();
                             type(findInput(), round % 3);
-                            // A page that is still starting can empty the box again.
-                            await until(holds, 1200);
+                            // A page that is still starting can empty the box again, and a long text takes its time.
+                            await until(() => typed() || cards() > had, 1200 + Math.min(4000, promptText.length / 10));
+                            if (!typed() && cards() > had) carded = cards();
                             await sleep(350);
-                            if (!holds()) { job.why = 'text did not stay'; await sleep(700); continue; }
+                            if (!holds()) {
+                                // The box was emptied by sending before, so a page that takes no more text is at work on it.
+                                if (left && (busy() || mine() > mineFirst)) { job.state = 'SENT'; return; }
+                                job.why = 'text did not stay'; await sleep(700); continue;
+                            }
                         }
                         let gone = false;
                         // A file that is still uploading keeps the button off.
@@ -1264,7 +1285,9 @@ object JsOrchestratorEngine {
                             t += 12000;
                         }
                         if (!gone) { job.why = pressed ? 'the button did nothing' : 'no button'; break; }
-                        if (await until(() => shown() > before || (busy() && !wasBusy) || location.href !== url, 9000)) { job.state = 'SENT'; return; }
+                        left = true; carded = 0;
+                        // Files that came along can take a while to arrive.
+                        if (await until(() => mine() > mineFirst || shown() > before || (busy() && !wasBusy) || location.href !== url, 15000)) { job.state = 'SENT'; return; }
                         // Sent once more at most: it may have arrived without a trace.
                         if (round > 0) { job.state = 'UNSURE'; return; }
                         job.why = 'message did not appear';

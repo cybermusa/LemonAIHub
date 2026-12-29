@@ -26,14 +26,15 @@
   let looks = new Map(), before = new Set();
   const base = new WeakMap();
   const lookOf = el => { let l = looks.get(el); if (!l) looks.set(el, l = {}); return l; };
+  const OWN = ['transform', 'opacity', 'filter', 'clip-path'], own = new WeakMap();
   const put = (el, l) => {
     const s = el.style, v = p => l[p] === undefined ? NATURAL[p] : l[p], has = (...p) => p.some(q => l[q] !== undefined);
-    if (has('x', 'y')) s.translate = v('x').toFixed(2) + 'px ' + v('y').toFixed(2) + 'px';
-    if (has('scale', 'scaleX', 'scaleY')) s.scale = (v('scale') * v('scaleX')).toFixed(4) + ' ' + (v('scale') * v('scaleY')).toFixed(4);
-    if (has('rotate')) s.rotate = v('rotate').toFixed(3) + 'deg';
-    if (has('tiltX', 'tiltY')) {
-      if (!base.has(el)) { const t = getComputedStyle(el).transform; base.set(el, t === 'none' ? '' : t + ' '); }
-      s.transform = base.get(el) + 'perspective(1600px) rotateX(' + v('tiltX').toFixed(3) + 'deg) rotateY(' + v('tiltY').toFixed(3) + 'deg)';
+    if (!own.has(el)) own.set(el, OWN.map(p => s.getPropertyValue(p)));
+    // One line of transforms works on older phones too.
+    if (has('x', 'y', 'scale', 'scaleX', 'scaleY', 'rotate', 'tiltX', 'tiltY')) {
+      if (!base.has(el)) { const t = getComputedStyle(el).transform; base.set(el, t === 'none' ? '' : ' ' + t); }
+      s.transform = 'translate(' + v('x').toFixed(2) + 'px,' + v('y').toFixed(2) + 'px) rotate(' + v('rotate').toFixed(3) + 'deg) scale(' + (v('scale') * v('scaleX')).toFixed(4) + ',' + (v('scale') * v('scaleY')).toFixed(4) + ')' + base.get(el)
+        + (v('tiltX') || v('tiltY') ? ' perspective(1600px) rotateX(' + v('tiltX').toFixed(3) + 'deg) rotateY(' + v('tiltY').toFixed(3) + 'deg)' : '');
     }
     if (has('opacity')) s.opacity = clamp(v('opacity')).toFixed(4);
     if (has('blur', 'bright', 'glow')) s.filter = (v('blur') > .05 ? 'blur(' + v('blur').toFixed(2) + 'px) ' : '') + (v('bright') !== 1 ? 'brightness(' + v('bright').toFixed(3) + ') ' : '') + (v('glow') > .1 ? 'drop-shadow(0 0 ' + v('glow').toFixed(1) + 'px var(--accent))' : '') || 'none';
@@ -41,7 +42,7 @@
     for (const p in l) if (!(p in NATURAL)) s.setProperty(p.startsWith('--') ? p : p.replace(/[A-Z]/g, c => '-' + c.toLowerCase()), typeof l[p] === 'number' && !/^(?:--|opacity|zIndex|flex|lineHeight|fontWeight|strokeDashoffset)/.test(p) ? l[p].toFixed(2) + 'px' : l[p]);
   };
   const flush = () => {
-    for (const el of before) if (!looks.has(el)) for (const p of ['translate', 'scale', 'rotate', 'transform', 'opacity', 'filter', 'clip-path']) el.style.removeProperty(p);
+    for (const el of before) if (!looks.has(el)) OWN.forEach((p, i) => { const was = own.get(el)[i]; if (was) el.style.setProperty(p, was); else el.style.removeProperty(p); });
     looks.forEach((l, el) => put(el, l));
     before = new Set(looks.keys());
   };
@@ -221,8 +222,8 @@
     .l-mask .l-word{overflow:hidden;padding:.3em .08em;margin:-.3em -.08em}
     .pill{display:inline-flex;align-items:center;gap:14px;padding:14px 30px;border-radius:99px;font-size:28px;font-weight:600;background:var(--card);border:1.5px solid var(--line);color:var(--ink)}
     .card{background:var(--card);border:1.5px solid var(--line);border-radius:28px;padding:36px;box-shadow:0 2px 4px rgba(0,0,0,.08),0 24px 60px -12px rgba(0,0,0,.35)}
-    .glass{background:color-mix(in srgb,var(--card) 62%,transparent);backdrop-filter:blur(26px);border:1.5px solid var(--line);border-radius:28px;padding:36px}
-    .button{display:inline-flex;align-items:center;gap:16px;padding:26px 52px;border-radius:99px;font-size:36px;font-weight:650;color:var(--on-accent);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 86%,#fff),var(--accent));box-shadow:inset 0 2px 0 rgba(255,255,255,.35),0 18px 50px -10px color-mix(in srgb,var(--accent) 70%,transparent)}
+    .glass{background:var(--card);background:color-mix(in srgb,var(--card) 62%,transparent);backdrop-filter:blur(26px);border:1.5px solid var(--line);border-radius:28px;padding:36px}
+    .button{display:inline-flex;align-items:center;gap:16px;padding:26px 52px;border-radius:99px;font-size:36px;font-weight:650;color:var(--on-accent);background:var(--accent);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 86%,#fff),var(--accent));box-shadow:inset 0 2px 0 rgba(255,255,255,.35),0 18px 50px -10px var(--accent)}
     .l-browser{display:flex;flex-direction:column;border-radius:26px;overflow:hidden;background:var(--card);border:1.5px solid var(--line);box-shadow:0 4px 10px rgba(0,0,0,.12),0 60px 140px -20px rgba(0,0,0,.55)}
     .l-browser>header{display:flex;align-items:center;gap:12px;height:68px;padding:0 26px;border-bottom:1.5px solid var(--line);flex:none}
     .l-browser>header>i{width:17px;height:17px;border-radius:50%;background:var(--line)}.l-browser>header>i:nth-child(1){background:#ff5f57}.l-browser>header>i:nth-child(2){background:#febc2e}.l-browser>header>i:nth-child(3){background:#28c840}
@@ -267,9 +268,11 @@
     const head = D.createElement('style');
     head.textContent = ':root{' + Object.entries(c).map(([k, v]) => '--' + k + ':' + v).join(';') + ';--on-accent:' + (light(c.accent) ? '#0b0c12' : '#ffffff') + ";--font:'" + (o.font || 'Inter') + "'}" + CSS + (o.css || '');
     D.head.prepend(head);
-    const f = D.createElement('link'); f.rel = 'stylesheet';
-    f.href = 'https://fonts.googleapis.com/css2?' + [o.font || 'Inter'].concat(o.fonts || []).concat('Noto Sans Bengali').filter((n, i, a) => a.indexOf(n) === i).map(n => 'family=' + n.replace(/ /g, '+') + ':wght@400;500;600;700;800').join('&') + '&display=swap';
-    W.limeFont = new Promise(ok => { f.onload = f.onerror = ok; setTimeout(ok, 5000); }); D.head.append(f);
+    // Each font has a request of its own, so that a name that does not exist only costs that font.
+    W.limeFont = Promise.all([o.font || 'Inter'].concat(o.fonts || []).concat('Noto Sans Bengali').filter((n, i, a) => a.indexOf(n) === i).map(n => new Promise(ok => {
+      const f = D.createElement('link'); f.rel = 'stylesheet'; f.onload = f.onerror = ok; setTimeout(ok, 5000);
+      f.href = 'https://fonts.googleapis.com/css2?family=' + n.replace(/ /g, '+') + ':wght@400;500;600;700;800&display=swap'; D.head.append(f);
+    })));
     stage = D.createElement('div'); stage.id = 'lime-stage'; stage.style.width = o.width + 'px'; stage.style.height = o.height + 'px'; if (o.lang) stage.lang = o.lang;
     const layer = (n, css) => { const e = D.createElement('div'); e.className = n; e.style.cssText = css || ''; stage.append(e); return e; };
     backdrop = layer('l-back');
@@ -291,13 +294,17 @@
       await Promise.all(Array.from(D.images).map(i => i.complete ? 0 : new Promise(ok => { i.addEventListener('load', ok); i.addEventListener('error', ok); setTimeout(ok, 8000); })));
       W.limeReady = true;
     })();
-    let from = 0, ended = false;
-    W.ready.then(() => {
+    let from = 0, ended = false, begun = false;
+    const begin = () => {
+      if (begun) return; begun = true;
       from = performance.now();
       const step = () => { if (still) return; if (playing) { const t = (performance.now() - from) / 1000; draw(Math.min(t, W.duration - .001)); if (t > W.duration) { playing = false; ended = true; bar.classList.add('on'); } } requestAnimationFrame(step); };
       step();
-    });
-    D.addEventListener('click', () => { if (still) return; playing = !playing; bar.classList.toggle('on', !playing); if (playing) { from = performance.now() - (ended ? 0 : now * 1000); ended = false; } });
+    };
+    // A slow connection must not keep the video from starting. The fonts then come in while it plays.
+    W.ready.then(begin); setTimeout(begin, 2500);
+    // Taps before it plays, or right after, are those that opened it.
+    D.addEventListener('click', () => { if (still || !begun || !ended && performance.now() - from < 700) return; playing = !playing; bar.classList.toggle('on', !playing); if (playing) { from = performance.now() - (ended ? 0 : now * 1000); ended = false; } });
   };
   const addScene = s => {
     s.box = D.createElement('section'); s.box.className = 'l-box'; s.root = D.createElement('div'); s.root.className = 'l-scene'; s.root.id = 'scene-' + s.name; s.box.append(s.root); s.found = new Map();
