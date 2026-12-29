@@ -206,6 +206,9 @@
 
   const CSS = `
     html,body{margin:0;height:100%;overflow:hidden;background:var(--bg)}
+    #lime-frame{position:fixed;left:0;top:0;width:100%;height:100%;overflow:hidden;contain:strict}
+    #lime-play{position:absolute;left:50%;top:50%;width:72px;height:72px;margin:-36px 0 0 -36px;border-radius:50%;background:rgba(0,0,0,.55);opacity:0;transition:opacity .2s;pointer-events:none}#lime-play.on{opacity:1}
+    #lime-play::after{content:'';position:absolute;left:28px;top:22px;border:solid transparent;border-width:14px 0 14px 22px;border-left-color:#fff}
     #lime-stage{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;background:var(--bg);color:var(--ink);font-family:var(--font),'Noto Sans Bengali',system-ui,sans-serif;font-size:32px;line-height:1.35;-webkit-font-smoothing:antialiased;user-select:none}
     #lime-stage *{box-sizing:border-box}
     .l-back,.l-world,.l-grain,.l-shade,.l-box,.l-scene{position:absolute;inset:0}
@@ -257,7 +260,14 @@
 
   // ------------------------------------------------------------------ the film
   const light = c => { const v = colour(c) || [0, 0, 0]; return (v[0] * 299 + v[1] * 587 + v[2] * 114) / 1000 > 150; };
-  const fit = () => { if (!stage) return; const k = Math.min(innerWidth / film.width, innerHeight / film.height); stage.style.transform = 'translate(' + ((innerWidth - film.width * k) / 2).toFixed(2) + 'px,' + ((innerHeight - film.height * k) / 2).toFixed(2) + 'px) scale(' + k + ')'; };
+  // The stage is larger than a phone. In a frame of its own it does not make the page wider,
+  // because a phone would then show only a corner of it.
+  let frame = null;
+  const fit = () => {
+    if (!stage || !frame) return;
+    const w = frame.clientWidth, h = frame.clientHeight, k = Math.min(w / film.width, h / film.height);
+    if (k > 0) stage.style.transform = 'translate(' + ((w - film.width * k) / 2).toFixed(2) + 'px,' + ((h - film.height * k) / 2).toFixed(2) + 'px) scale(' + k + ')';
+  };
   let made = false;
   const build = () => {
     if (made) return; made = true;
@@ -282,9 +292,13 @@
     for (const s of scenes) addScene(s);
     if (b.shade) layer('l-shade', 'background:radial-gradient(ellipse at center,transparent 45%,rgba(0,0,0,' + b.shade + '))');
     if (b.grain) grain = layer('l-grain', 'opacity:' + b.grain + ";background-image:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")");
-    D.body.append(stage);
+    let view = D.querySelector('meta[name="viewport"]');
+    if (!view) { view = D.createElement('meta'); view.name = 'viewport'; D.head.append(view); }
+    view.content = 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1';
+    frame = D.createElement('div'); frame.id = 'lime-frame'; frame.append(stage); D.body.append(frame);
+    const sign = D.createElement('div'); sign.id = 'lime-play'; frame.append(sign);
     bar = D.createElement('div'); bar.id = 'lime-bar'; bar.innerHTML = '<i></i>'; D.body.append(bar);
-    fit(); W.addEventListener('resize', fit);
+    fit(); W.addEventListener('resize', fit); if (W.ResizeObserver) new ResizeObserver(fit).observe(frame);
     W.duration = o.length || Math.max(1, ...scenes.map(s => s.end));
     if (!scenes.length) say('There is no scene.');
     scenes.forEach((s, i) => { const n = scenes[i + 1]; if (n && n.start > s.end + .05) say('Nothing is shown between ' + s.end + ' s and ' + n.start + ' s.'); });
@@ -298,13 +312,13 @@
     const begin = () => {
       if (begun) return; begun = true;
       from = performance.now();
-      const step = () => { if (still) return; if (playing) { const t = (performance.now() - from) / 1000; draw(Math.min(t, W.duration - .001)); if (t > W.duration) { playing = false; ended = true; bar.classList.add('on'); } } requestAnimationFrame(step); };
+      const step = () => { if (still) return; if (playing) { const t = (performance.now() - from) / 1000; draw(Math.min(t, W.duration - .001)); if (t > W.duration) { playing = false; ended = true; bar.classList.add('on'); sign.classList.add('on'); } } requestAnimationFrame(step); };
       step();
     };
     // A slow connection must not keep the video from starting. The fonts then come in while it plays.
-    W.ready.then(begin); setTimeout(begin, 2500);
+    W.ready.then(begin); setTimeout(begin, 1500);
     // Taps before it plays, or right after, are those that opened it.
-    D.addEventListener('click', () => { if (still || !begun || !ended && performance.now() - from < 700) return; playing = !playing; bar.classList.toggle('on', !playing); if (playing) { from = performance.now() - (ended ? 0 : now * 1000); ended = false; } });
+    D.addEventListener('click', () => { if (still || !begun || !ended && performance.now() - from < 700) return; playing = !playing; bar.classList.toggle('on', !playing); sign.classList.toggle('on', !playing); if (playing) { from = performance.now() - (ended ? 0 : now * 1000); ended = false; } });
   };
   const addScene = s => {
     s.box = D.createElement('section'); s.box.className = 'l-box'; s.root = D.createElement('div'); s.root.className = 'l-scene'; s.root.id = 'scene-' + s.name; s.box.append(s.root); s.found = new Map();
@@ -359,7 +373,7 @@
     return { width: film.width, height: film.height, duration: W.duration, scenes: scenes.map(s => ({ name: s.name, start: s.start, end: s.end })), shots, problems: problems.concat(list).slice(0, 24) };
   };
 
-  W.renderAt = t => { still = true; if (!made) build(); draw(clamp(t, 0, W.duration - .001)); };
+  W.renderAt = t => { still = true; const sign = D.getElementById('lime-play'); if (sign) sign.classList.remove('on'); if (!made) build(); draw(clamp(t, 0, W.duration - .001)); };
   W.Lime = {
     video: o => { film = Object.assign(film, o); }, ease, ui, random, clamp, mix, report,
     scene: o => {

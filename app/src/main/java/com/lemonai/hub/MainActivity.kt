@@ -2367,7 +2367,10 @@ class MainActivity : AppCompatActivity() {
             // An answer without a change can be a question or an explanation.
             return if (scripts.isEmpty()) reply else Film.message(Film.put(page, scripts), Film.wordsOf(reply)) + "\n\n${Crew.END}"
         }
-        var known = screen(page, pictures = false)?.problems.orEmpty().toSet()
+        val start = screen(page, pictures = false)
+        // A page that ran before the new scene and does not run with it has a mistake in that scene.
+        fun problemsOf(seen: Screening.Result?) = seen?.problems ?: if (start == null) emptyList() else listOf("The page of the video does not run any more with this scene in it.")
+        var known = start?.problems.orEmpty().toSet()
         for ((i, scene) in todo.withIndex()) {
             val at = all.indexOf(scene) + 1
             fun begin() = beginLive(engine, "Scene $at of ${all.size}" + if (next.isEmpty()) "" else ". $next", canSkip)
@@ -2385,7 +2388,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (scripts.isNotEmpty()) {
                 var better = Film.put(page, scripts)
-                var problems = if (run.skipped) emptyList() else screen(better, pictures = false)?.problems.orEmpty()
+                var problems = if (run.skipped) emptyList() else problemsOf(screen(better, pictures = false))
                 val new = problems.filter { it !in known && isAbout(it, scene, all) }
                 if (new.isNotEmpty()) {
                     // What is there is good enough to keep, should the correction not come.
@@ -2394,10 +2397,10 @@ class MainActivity : AppCompatActivity() {
                     val fixed = Film.scriptsIn(sendAndWaitForReply(engine, Film.repair(scene, at, new)) ?: return null)
                     if (fixed.isNotEmpty()) {
                         val second = Film.put(better, fixed)
-                        val left = screen(second, pictures = false)?.problems
-                        if (left == null || left.size <= problems.size) {
+                        val left = problemsOf(screen(second, pictures = false))
+                        if (left.size <= problems.size) {
                             better = second
-                            problems = left.orEmpty()
+                            problems = left
                         }
                     }
                 }

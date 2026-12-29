@@ -127,6 +127,11 @@ class PreviewScreen(
             if (Film.KIT in code.body) textZoom = 100
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
+        if (Film.KIT in code.body) {
+            // A video fits the screen, so there is nothing to scroll.
+            wv.isVerticalScrollBarEnabled = false
+            wv.isHorizontalScrollBarEnabled = false
+        }
         host.watch(wv) { web === wv && (wv.wasTouched || making || SystemClock.elapsedRealtime() < madeUntil) }
         wv.webViewClient = object : WebViewClient() {
             /** Links open in the browser, and only when a person taps them. */

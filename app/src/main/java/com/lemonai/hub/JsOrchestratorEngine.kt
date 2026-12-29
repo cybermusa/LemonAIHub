@@ -1264,8 +1264,8 @@ object JsOrchestratorEngine {
                             type(findInput(), round % 3);
                             // A page that is still starting can empty the box again, and a long text takes its time.
                             await until(() => typed() || cards() > had, 1200 + Math.min(4000, promptText.length / 10));
-                            if (!typed() && cards() > had) carded = cards();
                             await sleep(350);
+                            if (!typed() && await until(() => cards() > had, 600)) carded = cards();
                             if (!holds()) {
                                 // The box was emptied by sending before, so a page that takes no more text is at work on it.
                                 if (left && (busy() || mine() > mineFirst)) { job.state = 'SENT'; return; }
