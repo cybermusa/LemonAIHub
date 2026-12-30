@@ -31,10 +31,10 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = 4
+VERSION = 5
 # Where newer versions of this program come from.
 RELEASE = "https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip"
-SPEED = 1.25         # the narrator talks this much faster than the voice was made, unless the app says else
+SPEED = 1.15         # the narrator talks this much faster than the voice was made, unless the app says else
 GROUP = 20           # lines that one voice request speaks
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("LIME_PC_HOME") or HERE / "data")
@@ -318,9 +318,11 @@ USED_UP = "The free voice limit of Gemini is used up for now. Write \"continue\"
 
 def speak(text, target, key, models, voice, job):
     """One sound file from Gemini, which answers with plain samples."""
+    # The voice reads every word of the text aloud, so the text holds the story alone. How to tell it goes beside it.
+    said = {"text": text, "speechMetadata": {"style": "A gripping Hindi drama storyteller at a normal speaking pace, "
+                                                     "with a clear pause of one second between the paragraphs"}}
     body = {
-        "contents": [{"parts": [{"text": "Narrate in Hindi as a gripping drama recap, at a normal speaking pace. "
-                                         "Make a clear pause of one second between the paragraphs:\n\n" + text}]}],
+        "contents": [{"parts": [said]}],
         "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}},
     }
     data = None
@@ -333,6 +335,9 @@ def speak(text, target, key, models, voice, job):
                 data = gemini(f"models/{model}:generateContent", key, body)["candidates"][0]["content"]["parts"][0]["inlineData"]
                 break
             except urllib.error.HTTPError as e:
+                # An older voice does not know the place for the manner. It does without it.
+                if e.code == 400 and said.pop("speechMetadata", None):
+                    continue
                 if e.code in (400, 401, 403):
                     if model != models[0]:
                         break

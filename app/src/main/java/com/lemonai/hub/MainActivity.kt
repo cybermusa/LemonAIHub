@@ -2672,6 +2672,16 @@ class MainActivity : AppCompatActivity() {
             val about = if (count > 1) "Part $n of $count. " else ""
             val script = askForRecap(Recap.script(wish, saved.parts, n, saved.moments, saved.seconds, pc.speed), "${about}Writing the script", Recap::planIn) ?: break
             val engine = script.second.engine
+            var plan = script.first
+            val foreign = Recap.foreign(plan)
+            if (foreign > 0) {
+                beginLive(engine)
+                setStepNote("${about}Asking for Hindi only")
+                // Once is enough. A name that stays in English letters does not stop the video.
+                val problem = "\"say\" of $foreign lines has English in it. All of \"say\" is Hindi in Devanagari, also names"
+                sendAndWaitForReply(engine, Recap.repair(problem))?.let(Recap::planIn)
+                    ?.takeIf { Recap.foreign(it) < foreign }?.let { plan = it }
+            }
             beginLive(engine)
             setStepNote("${about}Giving the script to your PC")
             suspend fun render(plan: JSONObject) {
@@ -2680,7 +2690,7 @@ class MainActivity : AppCompatActivity() {
                 onPc { pc.call("POST", "/jobs/${saved.job}/render", JSONObject().put("plan", order)) }
             }
             try {
-                render(script.first)
+                render(plan)
             } catch (e: PcLink.Trouble) {
                 // The AI can correct times that lie outside of the video. Nothing else is its business.
                 if (!Regex("\\b(plan|line|part)\\b", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) throw e

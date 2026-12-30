@@ -106,7 +106,7 @@ object Recap {
         val to = part.optDouble("to", seconds)
         val last = number == parts.length()
         // A part is to last about three minutes, so a faster narrator needs more words.
-        val full = (speed * 400).toInt() / 10 * 10
+        val full = Math.round(speed * 400).toInt() / 10 * 10
         val words = if (to - from >= 360) full else ((to - from) * 0.45 * speed * 2.3).toInt().coerceIn(60, full)
         return withNotes(buildString {
             append("Write the narration of part $number of ${parts.length()} of the recap: \"${part.optString("title")}\".\n")
@@ -114,6 +114,7 @@ object Recap {
             append("It uses the source from second ${from.toInt()} to second ${to.toInt()}. The user wrote: \"").append(wish.take(500)).append("\"\n")
             append("Rules:\n- About $words Hindi words in all, in lines of one short sentence each.\n")
             append("- \"say\" is Hindi in Devanagari, spoken like a gripping storyteller. \"sub\" is the same sentence in short, simple English.\n")
+            append("- Only Hindi is heard. Write every word of \"say\" in Devanagari, also names and English words, and never a sentence in another language.\n")
             append("- The first line is the most gripping moment, so that nobody scrolls on. Something new happens every few lines.\n")
             append(if (last) "- It is the last part: end with how it turns out, and leave one thought behind.\n" else "- End at an open question, so that people look for the next part.\n")
             append("- \"from\" and \"to\" are the seconds of the source that are shown while the line is spoken. They fit what the line says.\n")
@@ -121,6 +122,12 @@ object Recap {
             append("Answer with one json code block and nothing else, exactly like this:\n")
             append("```json\n{\"parts\":[{\"title\":\"English title\",\"mood\":\"tense\",\"lines\":[{\"say\":\"...\",\"sub\":\"...\",\"from\":12,\"to\":18}]}]}\n```\n")
         }, momentsFor(moments, from, to))
+    }
+
+    /** The lines whose spoken words are not all written in Hindi letters. The voice would read them as English. */
+    fun foreign(plan: JSONObject): Int {
+        val lines = plan.getJSONArray("parts").getJSONObject(0).getJSONArray("lines")
+        return (0 until lines.length()).count { Regex("[A-Za-z]{2}").containsMatchIn(lines.optJSONObject(it)?.optString("say").orEmpty()) }
     }
 
     fun repair(problem: String) = "The computer could not use the answer: $problem\nSend the whole json code block again, corrected."
