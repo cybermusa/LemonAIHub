@@ -72,6 +72,7 @@ Setup.bat একবার চালালেই হয়ে যায়। Win
 | The program on your PC is old | ZIP আবার নামিয়ে ভেতরের ফাইলগুলো আগের ফোল্ডারে কপি করে Replace দিন, কালো জানালা বন্ধ করে Setup.bat চালান। এটা একবারই লাগবে। |
 | The free voice limit of Gemini is used up | পরে (পরের দিন) `continue` লিখুন। |
 | পিসির জায়গা ভরে যাচ্ছে | ফোল্ডারের ভেতরে `data\jobs` এ পুরনো ভিডিওর কাজ জমে থাকে, সেগুলো মুছে দিতে পারেন। |
+| স্ক্রিন বন্ধ করলে কাজ থেমে যায় | রিক্যাপ চলার সময় পাওয়ার বোতাম চাপবেন না। ফোনের Settings, Apps, LimeAI, Battery তে গিয়ে "Unrestricted" বা "Allow background activity" চালু করুন। |
 | Setup stopped | ইন্টারনেট দেখে Setup.bat আবার চালান। |
 | কিছুই ঠিক হচ্ছে না | পিসির জানালা বন্ধ করে `Start.bat` চালান। |
 
