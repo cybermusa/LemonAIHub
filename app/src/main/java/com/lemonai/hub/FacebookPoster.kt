@@ -124,12 +124,15 @@ class FacebookPoster(private val page: Page) {
             val word = if (at != null) "Schedule" else "Publish"
             now = waitFor(900, "The $word button did not become ready.") { it.optBoolean("ready") && it.optString("send") == word }
             page.pause(2000)
-            now = state()
-            // The last look before what cannot be taken back.
-            if (!now.optBoolean("media") || !hasText(now, text)) throw Stop("The video or the caption was not on the page any more.")
-            if (at != null && (!now.optBoolean("scheduled") || dateOf(now.optString("date")) != at.toLocalDate() || timeOf(now.optString("time")) != at.toLocalTime())) {
-                throw Stop("The date or time on the page was not the one you asked for.")
+            // The last look before what cannot be taken back. Each part is brought into view for it.
+            look("Media", "The video was not on the page any more.") { it.optBoolean("media") || it.optBoolean("attached") }
+            look("Text", "The caption on the page was not the one that was written.") { hasText(it, text) }
+            if (at != null) {
+                look("Set date and time", "The date or time on the page was not the one you asked for.") {
+                    it.optBoolean("scheduled") && dateOf(it.optString("date")) == at.toLocalDate() && timeOf(it.optString("time")) == at.toLocalTime()
+                }
             }
+            now = state()
             if (at == null && now.optBoolean("scheduled")) throw Stop("The switch for date and time was on.")
             if (now.optString("send") != word || !now.optBoolean("ready")) throw Stop("The $word button was not ready.")
             name = now.optString("page")
@@ -144,6 +147,19 @@ class FacebookPoster(private val page: Page) {
             Result.Done(name)
         } catch (e: Stop) {
             if (pressed) Result.Unsure(name) else Result.Stopped(e.why)
+        }
+    }
+
+    /** Looks at one part of the page until [good] holds for it, and says what was read when it never does. */
+    private suspend fun look(part: String, why: String, good: (JSONObject) -> Boolean) {
+        page.run("show", part)
+        page.pause(800)
+        var now = state()
+        var left = 15
+        while (!good(now)) {
+            if (left-- <= 0) throw Stop("$why The page reads: text \"${now.optString("text").take(60)}\", date \"${now.optString("date")}\", time \"${now.optString("time")}\".")
+            page.pause(1000)
+            now = state()
         }
     }
 

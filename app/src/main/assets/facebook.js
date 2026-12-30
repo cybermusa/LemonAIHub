@@ -93,6 +93,8 @@
         home: !is && buttons(/^Create post$/).length > 0,
         page: is ? pageName() : '',
         media: is && /\d{3,4}\s*[×x]\s*\d{3,4}/.test(document.body.innerText),
+        // Signs that a video is on the post, also when the line with its size is not in the words of the page.
+        attached: is && (/your video may not render|publish your video as a reel/i.test(document.body.innerText) || !!document.querySelector('video')),
         textbox: !!box,
         text: box ? norm(box.value !== undefined ? box.value : box.innerText) : '',
         toggle: is && !!toggle(),
@@ -182,6 +184,12 @@
       const fields = all('input,textarea,[role=spinbutton],[contenteditable=true]').map(line);
       const popups = all('[role=dialog],[role=grid],[role=listbox]').slice(0, 3).map(el => el.getAttribute('role') + ': ' + norm(el.innerText).slice(0, 200));
       return { text: ['Fields of the page:'].concat(fields.slice(0, 20), popups).join('\n') };
+    },
+    // Brings a part of the page into view by its heading. A page may leave out the words of what is far off.
+    show: () => {
+      const head = [...document.querySelectorAll('div,span,h2,h3,h4')].find(el => el.children.length === 0 && norm(el.textContent) === arg);
+      if (head) head.scrollIntoView({ block: 'center' });
+      return { ok: !!head };
     },
     // Keeps the page at the size it has. A phone zooms into the field that is written in, and stays there.
     still: () => {
