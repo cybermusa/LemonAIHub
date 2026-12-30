@@ -25,7 +25,11 @@
   };
 
   const composer = () => !!word(/^Post details$/) || (!!word(/^Post to$/) && !!word(/^Media$/));
-  const textbox = () => all('[contenteditable=true][role=textbox]')[0] || all('[contenteditable=true]')[0] || all('textarea')[0];
+  // There can be more than one box: the one with words in it is the one that was written in.
+  const textbox = () => {
+    const boxes = ['[contenteditable=true][role=textbox]', '[contenteditable=true]', 'textarea'].flatMap(all);
+    return boxes.find(el => norm(el.value !== undefined ? el.value : el.innerText)) || boxes[0];
+  };
   const toggle = () => { const w = word(/^Set date and time$/); return w && near(w, '[role=switch],input[type=checkbox]'); };
   const isOn = el => !!el && (el.getAttribute('aria-checked') === 'true' || el.checked === true);
   const dateLike = /^([A-Z][a-z]{2,8} \d{1,2}, \d{4}|\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2} [A-Z][a-z]{2,8},? \d{4})$/;
@@ -184,6 +188,22 @@
       const fields = all('input,textarea,[role=spinbutton],[contenteditable=true]').map(line);
       const popups = all('[role=dialog],[role=grid],[role=listbox]').slice(0, 3).map(el => el.getAttribute('role') + ': ' + norm(el.innerText).slice(0, 200));
       return { text: ['Fields of the page:'].concat(fields.slice(0, 20), popups).join('\n') };
+    },
+    // Whether the page shows a caption from its beginning to its end, in whatever part of it. The box
+    // of the text can change into something else once it is left, while its words stay for all to see.
+    holds: () => {
+      const flat = t => (t || '').replace(/[^\p{L}\p{N}]/gu, '');
+      const wanted = flat(arg);
+      if (!wanted) return { ok: false };
+      const start = wanted.slice(0, 30), end = wanted.slice(-15);
+      const texts = [document.body.innerText].concat(all('textarea').map(el => el.value), all('[contenteditable]').map(el => el.textContent)).map(flat);
+      return { ok: texts.some(t => {
+        for (let i = t.indexOf(start); i >= 0; i = t.indexOf(start, i + 1)) {
+          // The end has to belong to this beginning, not to another copy further on.
+          if (t.slice(i, i + wanted.length + 10).includes(end)) return true;
+        }
+        return false;
+      }) };
     },
     // Brings a part of the page into view by its heading. A page may leave out the words of what is far off.
     show: () => {

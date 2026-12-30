@@ -92,13 +92,13 @@ class FacebookPoster(private val page: Page) {
                 now = waitFor(900, "The video did not finish uploading.") { it.optBoolean("media") }
             }
 
-            if (!hasText(now, text)) {
+            if (!written(text)) {
                 page.note("Writing the caption")
                 write(text)
-                if (!hasText(state(), text)) {
+                if (!written(text)) {
                     tap("textbox", "I could not find the text box.")
                     write(text)
-                    if (!hasText(state(), text)) throw Stop("The caption could not be written.")
+                    if (!written(text)) throw Stop("The caption could not be written.")
                 }
                 // Lists of hashtags that the page offers go away.
                 page.run("leave")
@@ -126,7 +126,7 @@ class FacebookPoster(private val page: Page) {
             page.pause(2000)
             // The last look before what cannot be taken back. Each part is brought into view for it.
             look("Media", "The video was not on the page any more.") { it.optBoolean("media") || it.optBoolean("attached") }
-            look("Text", "The caption on the page was not the one that was written.") { hasText(it, text) }
+            look("Text", "The caption on the page was not the one that was written.") { written(text, it) }
             if (at != null) {
                 look("Set date and time", "The date or time on the page was not the one you asked for.") {
                     it.optBoolean("scheduled") && dateOf(it.optString("date")) == at.toLocalDate() && timeOf(it.optString("time")) == at.toLocalTime()
@@ -151,7 +151,7 @@ class FacebookPoster(private val page: Page) {
     }
 
     /** Looks at one part of the page until [good] holds for it, and says what was read when it never does. */
-    private suspend fun look(part: String, why: String, good: (JSONObject) -> Boolean) {
+    private suspend fun look(part: String, why: String, good: suspend (JSONObject) -> Boolean) {
         page.run("show", part)
         page.pause(800)
         var now = state()
@@ -171,6 +171,10 @@ class FacebookPoster(private val page: Page) {
         page.run("write", text)
         page.pause(1500)
     }
+
+    /** The caption is on the page: in the box of the text, or in plain sight anywhere else on it. */
+    private suspend fun written(text: String, now: JSONObject? = null) =
+        hasText(now ?: state(), text) || page.run("holds", text)?.optBoolean("ok") == true
 
     /** The beginning and the end are enough: the page draws emoji and hashtags in its own way. */
     private fun hasText(now: JSONObject, text: String): Boolean {
