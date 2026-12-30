@@ -31,10 +31,10 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = 3
+VERSION = 4
 # Where newer versions of this program come from.
 RELEASE = "https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip"
-SPEED = 1.6          # the narrator talks this much faster than the voice was made
+SPEED = 1.25         # the narrator talks this much faster than the voice was made, unless the app says else
 GROUP = 20           # lines that one voice request speaks
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("LIME_PC_HOME") or HERE / "data")
@@ -523,7 +523,7 @@ def picture_filter(width, height):
             "scale=1080:1920,eq=brightness=-0.12[back];[b]scale=1080:-2[front];[back][front]overlay=0:(H-h)/2[p]")
 
 
-def segment(job, source, info, line, voice, title, name, words=True):
+def segment(job, source, info, line, voice, title, name, words=True, narrated=False):
     """One line of the plan: its scene, exactly as long as its voice."""
     length = voice[1] + 0.1 if voice else min(15.0, max(1.5, line["to"] - line["from"]))
     length = round(round(length * 30) / 30, 4)
@@ -538,14 +538,13 @@ def segment(job, source, info, line, voice, title, name, words=True):
         inputs += ["-i", voice[0]]
         mix.append(f"[{count}:a]apad[voice]")
         count += 1
-    if info["sound"]:
-        # The words of the video stay quiet under the narrator.
-        mix.append(f"[0:a]aresample=48000,aformat=channel_layouts=stereo,volume={0.08 if voice else 1.0},apad[own]")
-    if voice and info["sound"]:
-        mix.append("[voice][own]amix=inputs=2:normalize=0[a]")
-    elif voice:
+    # Where a narrator talks, nothing of what is said in the video may be heard.
+    own = info["sound"] and not (voice or narrated)
+    if own:
+        mix.append("[0:a]aresample=48000,aformat=channel_layouts=stereo,apad[own]")
+    if voice:
         mix.append("[voice]anull[a]")
-    elif info["sound"]:
+    elif own:
         mix.append("[own]anull[a]")
     else:
         mix.append("anullsrc=r=48000:cl=stereo[a]")
@@ -594,7 +593,7 @@ def render(job, plan):
             say(f"Scene {i + 1} of {len(part['lines'])}")
             name = f"s{i + 1:03d}"
             title = part["title"] if i == 0 else ""
-            segment(job, source, info, line, voice[i], title, name, plan["captions"])
+            segment(job, source, info, line, voice[i], title, name, plan["captions"], any(voice))
             names.append(name)
             done += 1
         say("Putting it together")

@@ -2517,6 +2517,7 @@ class MainActivity : AppCompatActivity() {
             beginLive(EngineConfigStore.IDX_GEMINI)
             setStepNote("Asking your PC")
             readyPc(pc)
+            onPc { pc.call("POST", "/settings", JSONObject().put("voice_speed", pc.speed.toString())) }
             return work(pc)
         } catch (e: PcLink.Trouble) {
             addStatus(e.message.orEmpty())
@@ -2669,7 +2670,7 @@ class MainActivity : AppCompatActivity() {
         val made = mutableListOf<String>()
         for (n in numbers) {
             val about = if (count > 1) "Part $n of $count. " else ""
-            val script = askForRecap(Recap.script(wish, saved.parts, n, saved.moments, saved.seconds), "${about}Writing the script", Recap::planIn) ?: break
+            val script = askForRecap(Recap.script(wish, saved.parts, n, saved.moments, saved.seconds, pc.speed), "${about}Writing the script", Recap::planIn) ?: break
             val engine = script.second.engine
             beginLive(engine)
             setStepNote("${about}Giving the script to your PC")
@@ -2713,8 +2714,9 @@ class MainActivity : AppCompatActivity() {
         if (!pc.isPaired) return connectPc()
         MaterialAlertDialogBuilder(this)
             .setTitle(pc.name.ifEmpty { "My PC" })
-            .setItems(arrayOf("Set the voice key (Gemini)", "Connect again", "Disconnect")) { _, which ->
-                when (which) {
+            .setItems(arrayOf("Voice speed: ${pc.speed}x", "Set the voice key (Gemini)", "Connect again", "Disconnect")) { _, which ->
+                when (which - 1) {
+                    -1 -> chooseSpeed(pc)
                     0 -> askForText("Gemini API key", "", "From aistudio.google.com. It is kept on your PC") { key ->
                         if (key.isNotEmpty()) tellPc("Voice key saved on the PC") { pc.call("POST", "/settings", JSONObject().put("gemini_key", key)) }
                     }
@@ -2724,6 +2726,17 @@ class MainActivity : AppCompatActivity() {
                         renderSettings()
                     }
                 }
+            }
+            .show()
+    }
+
+    private fun chooseSpeed(pc: PcLink) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Voice speed of recaps")
+            .setSingleChoiceItems(PcLink.SPEEDS.map { "${it}x" }.toTypedArray(), PcLink.SPEEDS.indexOf(pc.speed)) { dialog, which ->
+                // The PC is told when the next video is made.
+                pc.speed = PcLink.SPEEDS[which]
+                dialog.dismiss()
             }
             .show()
     }

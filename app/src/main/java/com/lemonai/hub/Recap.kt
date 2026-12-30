@@ -100,13 +100,14 @@ object Recap {
         return if (inside.isEmpty()) moments.joinToString("\n") else inside.joinToString("\n")
     }
 
-    fun script(wish: String, parts: JSONArray, number: Int, moments: List<String>, seconds: Double): Ask {
+    fun script(wish: String, parts: JSONArray, number: Int, moments: List<String>, seconds: Double, speed: Double): Ask {
         val part = parts.getJSONObject(number - 1)
         val from = part.optDouble("from", 0.0)
         val to = part.optDouble("to", seconds)
         val last = number == parts.length()
-        // The narrator talks 1.6 times faster than speech is usually made, so more words fit.
-        val words = if (to - from >= 360) 650 else ((to - from) * 0.45 * 1.6 * 2.3).toInt().coerceIn(60, 650)
+        // A part is to last about three minutes, so a faster narrator needs more words.
+        val full = (speed * 400).toInt() / 10 * 10
+        val words = if (to - from >= 360) full else ((to - from) * 0.45 * speed * 2.3).toInt().coerceIn(60, full)
         return withNotes(buildString {
             append("Write the narration of part $number of ${parts.length()} of the recap: \"${part.optString("title")}\".\n")
             append("Its story: ${part.optString("story").take(600)}\n")
