@@ -31,7 +31,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 # Where newer versions of this program come from.
 RELEASE = "https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip"
 SPEED = 1.6          # the narrator talks this much faster than the voice was made
@@ -218,7 +218,7 @@ def prepare(job):
     for i in range(count):
         start = i * CHUNK
         length = duration - start if i == count - 1 else CHUNK
-        job.set(state="preparing", message=f"Looking at part {i + 1} of {count}", progress=round(100 * i / count))
+        job.set(state="preparing", message=f"Cutting the video into pieces for the AI: {i + 1} of {count}", progress=round(100 * i / count))
         width = 270 if tall else 384
         job.ffmpeg([
             "-ss", start, "-t", length, "-i", source.name, "-an", "-sn",

@@ -71,7 +71,17 @@ object Recap {
     /** So many parts a source of this length can fill. */
     fun maxParts(seconds: Double) = (seconds / 360).toInt().coerceIn(1, MAX_PARTS)
 
-    fun outline(wish: String, seconds: Double, moments: List<String>) = buildString {
+    /** A question for the writer. [notes] go along as a file when they are too long for the message. */
+    class Ask(val text: String, val notes: String = "")
+
+    /** Claude turns a very long message into a file of its own, and nothing may be cut off. */
+    private const val ROOM = 4500
+
+    private fun withNotes(head: String, notes: String) =
+        if (notes.length <= ROOM) Ask("$head\nThe moments of the source:\n$notes")
+        else Ask("$head\nThe moments of the source are in the attached file. Read all of it before you choose.", notes)
+
+    fun outline(wish: String, seconds: Double, moments: List<String>): Ask = withNotes(buildString {
         append("You are the editor of Hindi recap videos of a drama, for Facebook Reels and YouTube Shorts.\n")
         append("The source is ${seconds.toInt()} seconds long. The user wrote: \"").append(wish.take(500)).append("\"\n")
         append("Decide yourself how many videos (\"parts\") it is worth, from 1 to ${maxParts(seconds)}: only as many as are really gripping. ")
@@ -79,26 +89,25 @@ object Recap {
         append("Each part later becomes a video of about 3 minutes.\n")
         append("Answer with one json code block and nothing else, exactly like this, with titles in English and from and to in seconds of the source:\n")
         append("```json\n{\"parts\":[{\"title\":\"...\",\"mood\":\"tense\",\"from\":0,\"to\":480,\"story\":\"what happens in this part\"}]}\n```\n")
-        append("\"mood\" is tense, sad, happy, romantic or action.\n\nThe moments of the source:\n")
-        val room = 5200 / maxOf(1, moments.size)
-        moments.forEach { append(it.trim().take(room)).append('\n') }
-    }
+        append("\"mood\" is tense, sad, happy, romantic or action.\n")
+        append("Each moment below ends with how much it grips, 1 to 10. Build the parts around the highest of the whole video.\n")
+    }, moments.joinToString("\n\n") { it.trim() })
 
     /** The moments of the source that lie in this stretch of it. */
     fun momentsFor(moments: List<String>, from: Double, to: Double): String {
         val line = Regex("^\\W*(\\d+)(?:\\.\\d+)?\\s*(?:s|sec)?\\s*[-–]")
         val inside = moments.flatMap { it.lines() }.filter { l -> line.find(l)?.groupValues?.get(1)?.toDouble()?.let { it >= from - 20 && it <= to + 20 } == true }
-        return (if (inside.isEmpty()) moments.joinToString("\n") else inside.joinToString("\n")).take(4500)
+        return if (inside.isEmpty()) moments.joinToString("\n") else inside.joinToString("\n")
     }
 
-    fun script(wish: String, parts: JSONArray, number: Int, moments: List<String>, seconds: Double): String {
+    fun script(wish: String, parts: JSONArray, number: Int, moments: List<String>, seconds: Double): Ask {
         val part = parts.getJSONObject(number - 1)
         val from = part.optDouble("from", 0.0)
         val to = part.optDouble("to", seconds)
         val last = number == parts.length()
         // The narrator talks 1.6 times faster than speech is usually made, so more words fit.
         val words = if (to - from >= 360) 650 else ((to - from) * 0.45 * 1.6 * 2.3).toInt().coerceIn(60, 650)
-        return buildString {
+        return withNotes(buildString {
             append("Write the narration of part $number of ${parts.length()} of the recap: \"${part.optString("title")}\".\n")
             append("Its story: ${part.optString("story").take(600)}\n")
             append("It uses the source from second ${from.toInt()} to second ${to.toInt()}. The user wrote: \"").append(wish.take(500)).append("\"\n")
@@ -110,8 +119,7 @@ object Recap {
             append("- Tell only what really happens.\n")
             append("Answer with one json code block and nothing else, exactly like this:\n")
             append("```json\n{\"parts\":[{\"title\":\"English title\",\"mood\":\"tense\",\"lines\":[{\"say\":\"...\",\"sub\":\"...\",\"from\":12,\"to\":18}]}]}\n```\n")
-            append("\nThe moments of the source:\n").append(momentsFor(moments, from, to))
-        }
+        }, momentsFor(moments, from, to))
     }
 
     fun repair(problem: String) = "The computer could not use the answer: $problem\nSend the whole json code block again, corrected."

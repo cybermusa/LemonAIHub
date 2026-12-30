@@ -2628,11 +2628,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Asks Claude, or whoever stands in, until [read] finds what is wanted in the answer. */
-    private suspend fun <T> askForRecap(ask: String, about: String, read: (String) -> T?): Pair<T, Done>? {
+    private suspend fun <T> askForRecap(ask: Recap.Ask, about: String, read: (String) -> T?): Pair<T, Done>? {
+        val notes = ask.notes.takeIf { it.isNotEmpty() }?.let { text ->
+            val file = workFile("moments.txt").apply { writeText(text) }
+            StagedAttachment(Uri.fromFile(file), "moments.txt", "text/plain")
+        }
         beginLive(EngineConfigStore.IDX_CLAUDE)
         val done = getDone(EngineConfigStore.IDX_CLAUDE, "Recap", "", false) { engine, goOn, _ ->
             setStepNote(about)
-            sendAndWaitForReply(engine, ask + goOn)
+            if (notes == null || goOn.isNotEmpty() || attachFiles(engine, listOf(notes))) sendAndWaitForReply(engine, ask.text + goOn) else null
         } ?: return null
         read(done.text)?.let { return it to done }
         beginLive(done.engine)
