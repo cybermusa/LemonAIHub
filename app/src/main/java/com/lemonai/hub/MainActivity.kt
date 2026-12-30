@@ -2057,7 +2057,8 @@ class MainActivity : AppCompatActivity() {
         val out = messages.flatMap { m ->
             if (m.isUser) filesOf(m).first
             // For a check the code is enough. Free accounts take only a few files a day.
-            else if (m.engine == engine || (checks && m.helps)) emptyList()
+            // The videos of a recap are for the user. An AI would only spend its free uploads on them.
+            else if (m.engine == engine || (checks && m.helps) || m.details == "Recap") emptyList()
             else picturesIn(m.text).mapIndexedNotNull { i, p ->
                 val file = (if (p.video) Videos.file(this@MainActivity, p.id) else Pictures.file(this@MainActivity, p.id)) ?: return@mapIndexedNotNull null
                 val type = if (p.video) Videos.typeOf(file) else Pictures.typeOf(file)
@@ -2495,13 +2496,74 @@ class MainActivity : AppCompatActivity() {
         val video = files.firstOrNull { it.mimeType.startsWith("video/") }
         if ((link != null || video != null) && Recap.wanted(prompt)) return suspend { startRecap(prompt, link, video) }
         if (link != null || files.isNotEmpty()) return null
-        val saved = Recap.Saved.of(filesDir, thisChat.id) ?: return null
-        val redo = Recap.redo(prompt)?.takeIf { it in 1..saved.parts.length() }
+        val saved = Recap.Saved.of(filesDir, thisChat.id)
+        val shown = if (saved == null) Recap.shown(thisChat.messages.toList()) ?: return null else null
+        val count = saved?.parts?.length() ?: shown!!.parts.length()
+        val missing = saved?.missing ?: shown!!.missing
+        val wish = saved?.wish ?: shown!!.wish
+        fun make(numbers: List<Int>, wish: String): suspend () -> List<String>? = { recapWork { pc -> makeParts(pc, saved ?: takeUp(pc, shown!!), numbers, wish) } }
+        val redo = Recap.redo(prompt)?.takeIf { it in 1..count }
         return when {
-            redo != null -> suspend { recapWork { pc -> makeParts(pc, saved, listOf(redo), "${saved.wish}\nAbout this part: $prompt") } }
-            saved.missing.isNotEmpty() && Recap.goesOn(prompt) -> suspend { recapWork { pc -> makeParts(pc, saved, saved.missing, saved.wish) } }
+            redo != null -> make(listOf(redo), "$wish\nAbout this part: $prompt")
+            !Recap.goesOn(prompt) -> null
+            missing.isNotEmpty() -> make(missing, wish)
+            // Not a word for the AIs: they would be given every video.
+            thisChat.messages.lastOrNull { !it.isUser && !it.isStatus }?.details == "Recap" -> suspend {
+                addStatus("All parts are made. For one of them once more, write \"part 2 again\".")
+                emptyList<String>()
+            }
             else -> null
         }
+    }
+
+    /** The app has lost its notes about a recap. The chat still lists the parts, and the PC still has the video. */
+    private suspend fun takeUp(pc: PcLink, shown: Recap.Shown): Recap.Saved {
+        setStepNote("Looking for the video on your PC")
+        val sizes = withContext(Dispatchers.IO) { shown.videos.mapNotNull { Videos.file(this@MainActivity, it)?.length() }.toSet() }
+        val job = Recap.jobFor(shown, onPc { pc.call("GET", "/jobs") }.getJSONArray("jobs"), sizes)
+            ?: throw PcLink.Trouble("Your PC does not have this video any more. Send the link again.")
+        val seconds = onPc { pc.call("GET", "/jobs/$job") }.getDouble("duration")
+        return Recap.Saved.create(filesDir, thisChat.id, job, shown.wish, seconds, shown.captions, shown.parts, emptyList()).also { it.takenUp(shown.done) }
+    }
+
+    /** Gemini looks at piece [i] of the video. Its notes, or null when it did not answer. */
+    private suspend fun lookAt(pc: PcLink, job: String, look: JSONObject, i: Int, about: String): String? {
+        val srt = look.optString("subtitles").takeIf { it.isNotEmpty() && it != "null" }?.let { name ->
+            val file = workFile("pc-$name")
+            onPc { pc.download("/jobs/$job/look/$name", file); file.readText() }
+        }.orEmpty()
+        val chunks = look.getJSONArray("chunks")
+        val chunk = chunks.getJSONObject(i)
+        val pictures = chunk.getJSONArray("pictures")
+        val names = (0 until pictures.length()).map { pictures.getString(it) } + listOfNotNull(chunk.optString("sound").takeIf { it.isNotEmpty() && it != "null" })
+        val start = chunk.getDouble("start")
+        val end = chunk.getDouble("end")
+        beginLive(EngineConfigStore.IDX_GEMINI, "Claude plans the parts")
+        setStepNote(about)
+        val got = names.map { name ->
+            val file = workFile("$job-$name")
+            onPc { pc.download("/jobs/$job/look/$name", file) }
+            StagedAttachment(Uri.fromFile(file), name, if (name.endsWith(".jpg")) "image/jpeg" else "audio/mp4")
+        }
+        val ask = Recap.look(i + 1, chunks.length(), start, end, names.any { it.endsWith(".m4a") }, Recap.subtitles(srt, start, end))
+        return getDone(EngineConfigStore.IDX_GEMINI, "Recap", "Claude plans the parts", false) { engine, _, _ ->
+            setStepNote(about)
+            if (attachFiles(engine, got)) sendAndWaitForReply(engine, ask) else null
+        }?.text
+    }
+
+    /** A recap that was taken up again has no notes. The AIs look at the stretch of part [n] before its script is written. */
+    private suspend fun seeAgain(pc: PcLink, saved: Recap.Saved, n: Int, about: String): Boolean {
+        val looked = saved.looked ?: return true
+        val part = saved.parts.getJSONObject(n - 1)
+        val look = onPc { pc.call("GET", "/jobs/${saved.job}") }
+        val chunks = look.getJSONArray("chunks")
+        for (i in 0 until chunks.length()) {
+            val chunk = chunks.getJSONObject(i)
+            if (i in looked || chunk.getDouble("end") <= part.optDouble("from") || chunk.getDouble("start") >= part.optDouble("to")) continue
+            saved.saw(i, lookAt(pc, saved.job, look, i, "${about}Looking at this stretch again") ?: return false)
+        }
+        return true
     }
 
     private suspend fun <T> onPc(work: () -> T): T = withContext(Dispatchers.IO) { work() }
@@ -2578,41 +2640,18 @@ class MainActivity : AppCompatActivity() {
 
     /** The PC gets the video, Gemini looks at it piece by piece, Claude plans the parts, and they are made. */
     private suspend fun startRecap(prompt: String, link: String?, video: StagedAttachment?): List<String>? = recapWork { pc ->
-        // "continue" from now on means this video, not the one before it.
-        Recap.Saved.forget(filesDir, thisChat.id)
+        // "continue" from now on means this video. The same link once more keeps the old list until the new one is made.
+        val before = Recap.Saved.of(filesDir, thisChat.id)
+        if (before != null && (link == null || Recap.linkIn(before.wish) != link)) Recap.Saved.forget(filesDir, thisChat.id)
         val job = if (link != null) onPc { pc.call("POST", "/jobs", JSONObject().put("url", link)) }.getString("id") else {
             setStepNote("Sending the video to your PC")
             sendToPc(pc, video!!)
         }
         val look = watchPc(pc, job, "ready")
         val seconds = look.getDouble("duration")
-        val srt = look.optString("subtitles").takeIf { it.isNotEmpty() && it != "null" }?.let { name ->
-            val file = workFile("pc-$name")
-            onPc { pc.download("/jobs/$job/look/$name", file); file.readText() }
-        }.orEmpty()
-        val chunks = look.getJSONArray("chunks")
+        val pieces = look.getJSONArray("chunks").length()
         val moments = mutableListOf<String>()
-        for (i in 0 until chunks.length()) {
-            val chunk = chunks.getJSONObject(i)
-            val pictures = chunk.getJSONArray("pictures")
-            val names = (0 until pictures.length()).map { pictures.getString(it) } + listOfNotNull(chunk.optString("sound").takeIf { it.isNotEmpty() && it != "null" })
-            val start = chunk.getDouble("start")
-            val end = chunk.getDouble("end")
-            val about = "Watching the video, ${i + 1} of ${chunks.length()}"
-            beginLive(EngineConfigStore.IDX_GEMINI, "Claude plans the parts")
-            setStepNote(about)
-            val got = names.map { name ->
-                val file = workFile("$job-$name")
-                onPc { pc.download("/jobs/$job/look/$name", file) }
-                StagedAttachment(Uri.fromFile(file), name, if (name.endsWith(".jpg")) "image/jpeg" else "audio/mp4")
-            }
-            val ask = Recap.look(i + 1, chunks.length(), start, end, names.any { it.endsWith(".m4a") }, Recap.subtitles(srt, start, end))
-            val done = getDone(EngineConfigStore.IDX_GEMINI, "Recap", "Claude plans the parts", false) { engine, _, _ ->
-                setStepNote(about)
-                if (attachFiles(engine, got)) sendAndWaitForReply(engine, ask) else null
-            } ?: return@recapWork emptyList()
-            moments += done.text
-        }
+        for (i in 0 until pieces) moments += lookAt(pc, job, look, i, "Watching the video, ${i + 1} of $pieces") ?: return@recapWork emptyList()
 
         val parts = askForRecap(Recap.outline(prompt, seconds, moments), "Planning the parts", Recap::outlineIn) ?: return@recapWork emptyList()
         val captions = !Recap.burned(moments)
@@ -2670,6 +2709,7 @@ class MainActivity : AppCompatActivity() {
         val made = mutableListOf<String>()
         for (n in numbers) {
             val about = if (count > 1) "Part $n of $count. " else ""
+            if (!seeAgain(pc, saved, n, about)) break
             val script = askForRecap(Recap.script(wish, saved.parts, n, saved.moments, saved.seconds, pc.speed), "${about}Writing the script", Recap::planIn) ?: break
             val engine = script.second.engine
             var plan = script.first

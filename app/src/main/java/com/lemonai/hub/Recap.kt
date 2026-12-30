@@ -200,6 +200,43 @@ object Recap {
 
     fun planIn(answer: String): JSONObject? = partsIn(answer) { (it.optJSONArray("lines")?.length() ?: 0) > 0 }
 
+    /** What the chat still shows of a recap, for when the app has lost its own notes about it. */
+    class Shown(val wish: String, val parts: JSONArray, val done: Set<Int>, val titles: List<String>, val videos: List<String>, val captions: Boolean) {
+        val missing: List<Int> get() = (1..parts.length()).filter { it !in done }
+    }
+
+    fun shown(messages: List<ChatMessage>): Shown? {
+        val at = messages.indexOfLast { !it.isUser && it.details == "Recap" && it.text.startsWith("**Making ") }
+        if (at < 0) return null
+        val line = Regex("(?m)^\\d+\\. (.*) \\((\\d+):(\\d\\d):(\\d\\d) to (\\d+):(\\d\\d):(\\d\\d)\\)$")
+        val parts = JSONArray()
+        for (m in line.findAll(messages[at].text)) {
+            fun second(first: Int) = m.groupValues[first].toInt() * 3600 + m.groupValues[first + 1].toInt() * 60 + m.groupValues[first + 2].toInt()
+            parts.put(JSONObject().put("title", m.groupValues[1]).put("from", second(2)).put("to", second(5)))
+        }
+        val asked = messages.take(at).lastOrNull { it.isUser }?.text ?: return null
+        val later = messages.drop(at + 1)
+        // Another video was asked for since then. The chat has moved on to it.
+        if (parts.length() == 0 || later.any { m -> m.isUser && wanted(m.text) && linkIn(m.text).let { it != null && it != linkIn(asked) } }) return null
+        val head = Regex("^\\*\\*Part (\\d+) of \\d+: (.*)\\*\\* \\(")
+        val made = later.filter { !it.isUser && it.details == "Recap" }.mapNotNull { head.find(it.text) }
+        val videos = later.filter { !it.isUser && it.details == "Recap" }.mapNotNull { Regex("\\(vid:([0-9a-f]{40})\\)").find(it.text)?.groupValues?.get(1) }
+        return Shown(asked, parts, made.map { it.groupValues[1].toInt() }.toSet(), made.map { it.groupValues[2] }, videos, "English subtitles of its own" !in messages[at].text)
+    }
+
+    /**
+     * The video of [shown] among those on the PC. A video that the PC made and the phone still has, byte for
+     * byte as long, tells it for sure. Without one, the titles do. [sizes] are those of the phone's videos.
+     */
+    fun jobFor(shown: Shown, jobs: JSONArray, sizes: Set<Long>): String? {
+        val end = (0 until shown.parts.length()).maxOf { shown.parts.getJSONObject(it).optDouble("to") }
+        val long = (0 until jobs.length()).map { jobs.getJSONObject(it) }.filter { it.optDouble("duration") >= end - 30 }.sortedByDescending { it.optLong("created") }
+        fun JSONArray?.all() = if (this == null) emptyList() else (0 until length()).map { get(it) }
+        val found = long.firstOrNull { job -> job.optJSONArray("sizes").all().any { (it as Number).toLong() in sizes } }
+            ?: long.firstOrNull { job -> shown.titles.isEmpty() || job.optJSONArray("titles").all().any { it != "" && it in shown.titles } }
+        return found?.getString("id")
+    }
+
     /** What is kept of a recap, so that its parts can be made one after the other, also later. */
     class Saved(private val file: File, val data: JSONObject) {
         val job: String get() = data.getString("job")
@@ -215,6 +252,20 @@ object Recap {
 
         fun made(number: Int) {
             data.put("done", JSONArray((done + number).sorted()))
+            save()
+        }
+
+        /** For a recap that was taken up again: the pieces of the video that were looked at since. Null when all notes were kept. */
+        val looked: Set<Int>? get() = data.optJSONArray("looked")?.let { a -> (0 until a.length()).map { a.getInt(it) }.toSet() }
+
+        fun takenUp(made: Set<Int>) {
+            data.put("done", JSONArray(made.sorted())).put("looked", JSONArray())
+            save()
+        }
+
+        fun saw(piece: Int, note: String) {
+            data.getJSONArray("looked").put(piece)
+            data.getJSONArray("moments").put(note)
             save()
         }
 

@@ -31,7 +31,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = 6
+VERSION = 7
 # Where newer versions of this program come from.
 RELEASE = "https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip"
 SPEED = 1.2          # the narrator talks this much faster than the voice was made, unless the app says else
@@ -874,6 +874,16 @@ class Handler(BaseHTTPRequestHandler):
                     settings[name] = str(wanted[name]).strip()[:200]
             write_json(HOME / "config.json", settings)
             return self.answer({"ok": True})
+        if method == "GET" and path == ["jobs"]:
+            # For a phone that lost its notes: which videos are here, and what was made of each.
+            found = []
+            for job in list(desk.jobs.values()):
+                if job.data.get("chunks"):
+                    made = job.data.get("outputs", []) + read_json(job.folder / "plan.json", {}).get("parts", [])
+                    found.append({"id": job.id, "created": job.data.get("created", 0), "duration": job.data.get("duration", 0),
+                                  "titles": [part.get("title", "") for part in made],
+                                  "sizes": [file.stat().st_size for file in job.folder.glob("out/*.mp4")]})
+            return self.answer({"jobs": found})
         if method == "POST" and path == ["jobs"]:
             return self.start_job(self.body())
         if len(path) >= 2 and path[0] == "jobs":
