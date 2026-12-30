@@ -78,6 +78,7 @@ class FacebookPoster(private val page: Page) {
                 page.pause(1500)
                 now = state()
             }
+            page.run("still")
 
             if (!now.optBoolean("media")) {
                 page.note("Adding the video")
@@ -198,7 +199,7 @@ class FacebookPoster(private val page: Page) {
         // The picture that goes to the chat shows the field.
         page.run("spot", "date")
         page.pause(800)
-        throw Stop("The date could not be set.")
+        throw Stop("The date could not be set. You asked for $date and the page reads \"${state().optString("date")}\".")
     }
 
     private suspend fun setTime(time: LocalTime) {
@@ -232,7 +233,7 @@ class FacebookPoster(private val page: Page) {
         if (timeOf(state().optString("time")) != time) {
             page.run("spot", "hours")
             page.pause(800)
-            throw Stop("The time could not be set.")
+            throw Stop("The time could not be set. You asked for $time and the page reads \"${state().optString("time")}\".")
         }
     }
 

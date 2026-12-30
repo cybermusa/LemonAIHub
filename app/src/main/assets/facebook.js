@@ -30,12 +30,27 @@
   const isOn = el => !!el && (el.getAttribute('aria-checked') === 'true' || el.checked === true);
   const dateLike = /^([A-Z][a-z]{2,8} \d{1,2}, \d{4}|\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2} [A-Z][a-z]{2,8},? \d{4})$/;
   const dateBox = () => all('input').find(el => dateLike.test(norm(el.value)) || /mm\/dd\/yyyy/i.test(el.placeholder || ''));
-  const piece = re => all('input,[role=spinbutton]').find(el => re.test(el.getAttribute('aria-label') || ''));
-  const parts = () => ({ hours: piece(/^hours?$/i), minutes: piece(/^minutes?$/i), meridiem: piece(/meridiem|am\/pm|am or pm/i) });
-  const valueOf = el => norm(el && (el.value || el.getAttribute('aria-valuetext') || el.innerText));
+  const fields = () => all('input,[role=spinbutton]');
+  const piece = re => fields().find(el => re.test(el.getAttribute('aria-label') || ''));
+  // What a field may say about itself. A spinner keeps its value in more than one place, or in only one of them.
+  const says = el => [el.value, el.getAttribute('aria-valuetext'), el.innerText, el.getAttribute('aria-valuenow')].map(v => norm(v === null || v === undefined ? '' : String(v)));
+  const half = el => {
+    if (!el) return '';
+    for (const t of says(el).slice(0, 3)) {
+      const m = /^([ap])\.?\s?m?\.?$/i.exec(t) || /\b([ap])\.?m\b/i.exec(t);
+      if (m) return m[1].toUpperCase() + 'M';
+    }
+    const n = el.getAttribute('aria-valuenow');
+    return n === '0' ? 'AM' : n === '1' ? 'PM' : '?';
+  };
+  const number = el => {
+    const found = says(el).map(t => /\d+/.exec(t)).find(Boolean);
+    return found ? found[0].padStart(2, '0') : '';
+  };
+  const parts = () => ({ hours: piece(/hour/i), minutes: piece(/minute/i), meridiem: piece(/meridiem|am\/pm|am or pm|day ?period/i) || fields().find(el => says(el).slice(0, 2).some(t => /^[AP]M$/i.test(t))) });
   const timeShown = () => {
     const p = parts();
-    if (p.hours && p.minutes) return valueOf(p.hours) + ':' + valueOf(p.minutes) + ' ' + valueOf(p.meridiem);
+    if (p.hours && p.minutes) return number(p.hours) + ':' + number(p.minutes) + (p.meridiem ? ' ' + half(p.meridiem) : '');
     const one = all('input').find(el => /^\d{1,2}:\d{2}\s*([AP]M)?$/i.test(norm(el.value)));
     return one ? norm(one.value) : '';
   };
@@ -163,10 +178,21 @@
     },
     // The fields of the page, in words, for when something did not work.
     about: () => {
-      const line = el => [el.tagName.toLowerCase(), el.type, el.getAttribute('role'), el.getAttribute('aria-label'), el.value !== undefined ? 'value=' + el.value : norm(el.innerText).slice(0, 30), el.placeholder, el.readOnly ? 'readonly' : ''].filter(Boolean).join(' | ').slice(0, 120);
+      const line = el => [el.tagName.toLowerCase(), el.type, el.getAttribute('role'), el.getAttribute('aria-label'), el.value !== undefined ? 'value=' + el.value : norm(el.innerText).slice(0, 30), el.getAttribute('aria-valuetext') && 'valuetext=' + el.getAttribute('aria-valuetext'), el.getAttribute('aria-valuenow') && 'valuenow=' + el.getAttribute('aria-valuenow'), el.placeholder, el.readOnly ? 'readonly' : ''].filter(Boolean).join(' | ').slice(0, 120);
       const fields = all('input,textarea,[role=spinbutton],[contenteditable=true]').map(line);
       const popups = all('[role=dialog],[role=grid],[role=listbox]').slice(0, 3).map(el => el.getAttribute('role') + ': ' + norm(el.innerText).slice(0, 200));
       return { text: ['Fields of the page:'].concat(fields.slice(0, 20), popups).join('\n') };
+    },
+    // Keeps the page at the size it has. A phone zooms into the field that is written in, and stays there.
+    still: () => {
+      const wide = document.documentElement.clientWidth;
+      const v = window.visualViewport;
+      if (!wide || !v) return { ok: false };
+      const scale = Math.min(1, v.width * v.scale / wide);
+      let meta = document.querySelector('meta[name=viewport]');
+      if (!meta) meta = document.head.appendChild(Object.assign(document.createElement('meta'), { name: 'viewport' }));
+      meta.content = 'width=' + wide + ', initial-scale=' + scale + ', minimum-scale=' + scale + ', maximum-scale=' + scale + ', user-scalable=no';
+      return { ok: true };
     },
     // Lets go of the text box.
     leave: () => {

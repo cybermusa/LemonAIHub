@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Publishing: the date is chosen from Facebook's calendar, a missing AI caption is asked for again, and the picture of a stuck page shows what is in view."
+          body: "Publishing: the time on the page is read in every form, so scheduling goes on; the page no longer stays zoomed."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip
