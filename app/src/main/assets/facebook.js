@@ -65,7 +65,36 @@
 
   const labelOf = el => norm(el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || '');
   const things = () => (onSite && !step.box ? everywhere : all)('button,[role=button],a[href],[role=menuitem],[role=switch],[role=checkbox],[role=radio],[role=option],[role=tab],[role=combobox],[role=spinbutton],input,textarea,[contenteditable=true]');
-  const buttons = re => all('button,[role=button],[role=menuitem],a[href]').filter(el => re.test(labelOf(el)));
+  // On facebook.com a button can have its name in many places, above all one that is only a drawing.
+  const labelsOf = el => !onSite ? [labelOf(el)] : [labelOf(el), norm(el.innerText), el.getAttribute('title')]
+    .concat((el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => (document.getElementById(id) || {}).textContent))
+    .concat([...el.querySelectorAll('[aria-label],[alt],title')].slice(0, 6).map(x => x.getAttribute('aria-label') || x.getAttribute('alt') || x.textContent)).map(norm).filter(Boolean);
+  const buttons = re => all('button,[role=button],[role=menuitem],a[href]').filter(el => labelsOf(el).some(t => re.test(t)));
+  const middle = el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, r }; };
+  // The first drawing to the right of "Add to your post": photos and videos.
+  const firstIcon = () => {
+    const w = word(/^Add to your post$/i);
+    if (!w) return null;
+    const at = middle(w);
+    // The words can stand in a box that is as wide as the whole row.
+    const range = document.createRange();
+    range.selectNodeContents(w);
+    const end = range.getBoundingClientRect().right;
+    const inRow = el => { const m = middle(el); return seen(el) && Math.abs(m.y - at.y) < 24 && m.x > end && m.r.width < 90 && !el.contains(w); };
+    for (const selector of ['button,[role=button],label,a,[tabindex]', 'i,img,svg']) {
+      const found = [...step.box.querySelectorAll(selector)].filter(inRow).sort((a, b) => middle(a).x - middle(b).x);
+      if (found.length) return found[0];
+    }
+    return null;
+  };
+  // A button that lies on the picture of the reel.
+  const onCover = () => {
+    const big = step.name === 'settings' && all('img').sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
+    if (!big) return null;
+    const r = big.getBoundingClientRect();
+    return all('button,[role=button]').find(el => { const m = middle(el); return m.x > r.left && m.x < r.right && m.y > r.top && m.y < r.bottom && !el.contains(big); });
+  };
+  const fileFields = () => step.box ? [...step.box.querySelectorAll('input[type=file]')].filter(el => !el.disabled) : [];
   const word = re => all('span,div,h1,h2,h3,h4,label').find(el => el.children.length === 0 && re.test(norm(el.textContent)));
   // The control that stands closest to some words.
   const near = (el, selector) => {
@@ -137,9 +166,11 @@
         return row ? pressable(row) : everywhere('[role=button],button,[role=radio],a[href]').find(el => norm(el.getAttribute('aria-label')).toLowerCase() === 'switch to ' + wanted);
       }
       if (name === 'allProfiles') return everywhere('[role=button],button,a[href]').find(el => /^see all profiles$/i.test(labelOf(el)));
-      if (name === 'addVideo') return buttons(/^Add photos?\/videos?/i)[0] || buttons(/^Photo\/video$/i)[0];
+      if (name === 'addVideo') return buttons(/^Add (photos?|videos?)\s*(\/|and|or)\s*(photos?|videos?)/i)[0] || buttons(/^(photos?|videos?)\s*(\/|and|or)\s*(photos?|videos?)$/i)[0];
+      if (name === 'addVideo2') return firstIcon();
+      if (name === 'upload2') { const w = word(/^Upload your own thumbnail$/); return w && near(w, 'button,[role=button],label'); }
       if (name === 'next') return buttons(/^Next$/)[0];
-      if (name === 'editThumb') return buttons(/^Edit( thumbnail| cover)?$/i)[0];
+      if (name === 'editThumb') return buttons(/^Edit( thumbnail| cover( photo)?| reel cover)?$/i)[0] || onCover();
       if (name === 'upload') return buttons(/^Upload( (image|photo|thumbnail))?$/i)[0];
       if (name === 'save') return buttons(/^Save$/)[0];
       if (name === 'scheduling') return pressable(word(/^Scheduling options$/));
@@ -261,9 +292,22 @@
     },
     // Opens the file window of the step through its own input, for a button that did not open it.
     file: () => {
-      const input = step.box && [...step.box.querySelectorAll('input[type=file]')].find(el => !el.disabled && (arg !== 'video' || /video|\*\/\*/.test(el.accept) || !el.accept));
+      const input = fileFields().find(el => arg !== 'video' || /video|\*\/\*|mp4/.test(el.accept) || !el.accept);
       if (input) input.click();
       return { ok: !!input };
+    },
+    // Presses a button from inside the page, for one that a tap does not reach.
+    press: () => {
+      const el = named(arg);
+      if (el) typeof el.click === 'function' ? el.click() : el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      return { ok: !!el };
+    },
+    // What there is to press in the open window, in a few words, to find out why it did not go on.
+    here: () => {
+      if (!onSite || !step.box) return { text: '' };
+      const names = all('button,[role=button]').slice(0, 14).map(el => (labelsOf(el)[0] || '?').slice(0, 24));
+      const icon = firstIcon();
+      return { text: 'Buttons: ' + names.join(', ') + '. File fields: ' + (fileFields().map(el => (el.accept || 'any').slice(0, 24)).join('; ') || 'none') + '.' + (icon ? ' First icon: ' + icon.tagName.toLowerCase() + ' ' + (labelsOf(icon)[0] || '?').slice(0, 24) + '.' : '') };
     },
     // What to press next in an open calendar to reach a day (year-month-day): the day, or an arrow to its month.
     calendar: () => {

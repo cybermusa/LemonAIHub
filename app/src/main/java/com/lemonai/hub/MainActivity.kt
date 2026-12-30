@@ -4685,9 +4685,10 @@ class MainActivity : AppCompatActivity() {
         if (!screen.open) return answerPublish("$why\n\nSend the ID again to start over.")
         val things = facebookPage(screen, facebookScript()).run("list")?.optJSONArray("things") ?: org.json.JSONArray()
         val about = facebookPage(screen, facebookScript()).run("about")?.optString("text").orEmpty()
+        val here = facebookPage(screen, facebookScript()).run("here")?.optString("text").orEmpty()
         val picture = picture(screen)
         waiting[thisChat.id] = Waiting.Stuck(order, things)
-        return answerPublish("$why$picture\n\nTell me what to do on this page, or write \"continue\" or \"cancel\".", about.ifBlank { "Publish" })
+        return answerPublish("$why${if (here.isBlank()) "" else "\n\n$here"}$picture\n\nTell me what to do on this page, or write \"continue\" or \"cancel\".", about.ifBlank { "Publish" })
     }
 
     /** One step on the page as the user says it. */

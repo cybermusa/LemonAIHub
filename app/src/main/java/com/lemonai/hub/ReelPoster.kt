@@ -32,15 +32,27 @@ class ReelPoster(page: Page, private val wanted: String, private val label: Bool
     /** The page asks for a file after a tap on [name]. */
     private suspend fun give(what: String, name: String, why: String) {
         if (page.given) return
-        for (round in 0..2) {
-            val found = page.tap(name)
-            page.pause(2000)
-            // The button may only have opened the place for files, or not have worked at all.
-            if (!page.given && found && round > 0) {
-                page.run("file", what)
-                page.pause(1500)
+        suspend fun asked(seconds: Int): Boolean {
+            for (tick in 0 until seconds * 2) {
+                if (page.given) return true
+                page.pause(500)
             }
-            if (page.given) return
+            return page.given
+        }
+        // The button by its name, by its place, and pressed from inside. Each may only have opened the place
+        // for files, whose own field is tried next. A page opens files only for a finger, so a tap comes first.
+        for (round in 0..1) for (way in listOf(name, name + "2", "")) {
+            if (way.isNotEmpty()) {
+                if (!page.tap(way)) continue
+            } else {
+                page.run("leave")
+                page.tap("textbox")
+                page.pause(300)
+                page.run("press", name)
+            }
+            if (asked(3)) return
+            page.run("file", what)
+            if (asked(2)) return
         }
         throw Stop(why)
     }
@@ -59,6 +71,9 @@ class ReelPoster(page: Page, private val wanted: String, private val label: Bool
         }
         waitFor(60, "Facebook did not switch to $wanted.") { it.isIt() }
         page.pause(3000)
+        // Facebook opened anew for that, and the page may zoom again.
+        page.run("still")
+        page.pause(500)
     }
 
     /**

@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Publishing: your ID now posts or schedules the video as a reel with its caption and the thumbnail that Gemini made. The app asks once on which page, and keeps to it."
+          body: "Publishing: finds the photo and video button of Facebook in more ways, and says what was on the page when it cannot go on."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip
