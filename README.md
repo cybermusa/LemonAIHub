@@ -40,7 +40,7 @@ The AIs of a team also help each other:
 |  |  |
 |---|---|
 | **Your own accounts** | You sign in on the official sites inside the app. No API keys. |
-| **Compare** | Ask all of them the same question, read the answers side by side and go on with the best one. |
+| **Publish to your page** | Every finished video has an ID. Write it to post or schedule the video on your Facebook page. |
 | **Several chats at once** | Start one, open another. Answers keep running while you do something else. |
 | **Pictures and videos** | See them in the chat, play them, save them to your phone and share them. |
 | **Code you can use** | Open a page or a picture right away, or take all files as a ZIP. |
@@ -62,6 +62,14 @@ Your own Windows computer can do the heavy video work. Send a video link in a Te
 
 The full guide is in [pc/GUIDE-bn.md](pc/GUIDE-bn.md) (Bangla) and [pc/README.md](pc/README.md). Use videos that you made or have permission to use.
 
+## Post your videos on your Facebook page
+
+1. In the app, open Settings, then Facebook page, and sign in.
+2. Tap the name at the top and choose **Publish**. Your videos are listed with their IDs.
+3. Write what to do, for example `482915 post` or `482915 schedule tomorrow 8pm` (Bangla works too).
+
+The app writes a caption and hashtags, fills in Meta Business Suite on the screen and tells you the name of the page. When it cannot go on, it puts a picture of the page in the chat and waits for your word. Facebook does not permit programs to click through its site, and it may limit or close a page for that. Use it at your own risk.
+
 ## A look inside
 
 <p align="center">
@@ -72,7 +80,7 @@ The full guide is in [pc/GUIDE-bn.md](pc/GUIDE-bn.md) (Bangla) and [pc/README.md
 
 1. **[Download LimeAI.apk](https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI.apk)** on your phone and open it to install. Allow installing from your browser if Android asks.
 2. Open LimeAI, then **AI accounts** in the side menu, and sign in to the ones you use. One is enough to start.
-3. Write a message. Tap the name at the top to choose one AI, **Team** or **Compare**.
+3. Write a message. Tap the name at the top to choose one AI, **Team** or **Publish**.
 
 ## Updates
 

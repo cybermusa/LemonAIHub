@@ -149,6 +149,26 @@ class WebScreen(private val activity: Activity, url: String, private val title: 
 
     fun close() = dialog.dismiss()
 
+    /** Puts the screen aside and keeps the page as it is. */
+    fun hide() = dialog.hide()
+    fun show() = dialog.show()
+
+    /** The page, while the screen is open. */
+    val page: AwakeWebView? get() = web
+
+    /** Whether the page is still one of [place]. */
+    fun holds(place: String) = placeOf(web?.url.orEmpty()).let { it == place || it.endsWith(".$place") }
+
+    /** A picture of what the page shows. */
+    fun shot(): android.graphics.Bitmap? {
+        val wv = web?.takeIf { it.width > 0 && it.height > 0 } ?: return null
+        return try {
+            android.graphics.Bitmap.createBitmap(wv.width, wv.height, android.graphics.Bitmap.Config.ARGB_8888).also { wv.draw(android.graphics.Canvas(it)) }
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
     private fun endWide() {
         val view = wide ?: return
         wide = null

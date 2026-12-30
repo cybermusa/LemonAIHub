@@ -1,0 +1,153 @@
+// Reads and helps the post composer of Meta Business Suite. The app calls it as (this)(op, argument).
+// Everything is found by the words a person reads, since the page has no steady names for its parts.
+(function (op, arg) {
+  const norm = t => (t || '').replace(/[\u200b\u00a0\u200e\u200f\u202a-\u202e]/g, ' ').replace(/\s+/g, ' ').trim();
+  const seen = el => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const s = getComputedStyle(el);
+    // Switches and date fields are often see-through, with a drawing over them.
+    return s.visibility !== 'hidden' && s.display !== 'none' && (el.tagName === 'INPUT' || +s.opacity > 0.05);
+  };
+  const all = selector => [...document.querySelectorAll(selector)].filter(seen);
+  const labelOf = el => norm(el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || '');
+  const things = () => all('button,[role=button],a[href],[role=menuitem],[role=switch],[role=checkbox],[role=radio],[role=option],[role=tab],[role=combobox],[role=spinbutton],input,textarea,[contenteditable=true]');
+  const buttons = re => all('button,[role=button],[role=menuitem],a[href]').filter(el => re.test(labelOf(el)));
+  const word = re => all('span,div,h1,h2,h3,h4,label').find(el => el.children.length === 0 && re.test(norm(el.textContent)));
+  // The control that stands closest to some words.
+  const near = (el, selector) => {
+    for (let p = el, up = 0; p && up < 5; p = p.parentElement, up++) {
+      const found = [...p.querySelectorAll(selector)].filter(seen);
+      if (found.length) return found[0];
+    }
+    return null;
+  };
+
+  const composer = () => !!word(/^Post details$/) || (!!word(/^Post to$/) && !!word(/^Media$/));
+  const textbox = () => all('[contenteditable=true][role=textbox]')[0] || all('[contenteditable=true]')[0] || all('textarea')[0];
+  const toggle = () => { const w = word(/^Set date and time$/); return w && near(w, '[role=switch],input[type=checkbox]'); };
+  const isOn = el => !!el && (el.getAttribute('aria-checked') === 'true' || el.checked === true);
+  const dateLike = /^([A-Z][a-z]{2,8} \d{1,2}, \d{4}|\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2} [A-Z][a-z]{2,8},? \d{4})$/;
+  const dateBox = () => all('input').find(el => dateLike.test(norm(el.value)) || /mm\/dd\/yyyy/i.test(el.placeholder || ''));
+  const piece = re => all('input,[role=spinbutton]').find(el => re.test(el.getAttribute('aria-label') || ''));
+  const parts = () => ({ hours: piece(/^hours?$/i), minutes: piece(/^minutes?$/i), meridiem: piece(/meridiem|am\/pm|am or pm/i) });
+  const valueOf = el => norm(el && (el.value || el.getAttribute('aria-valuetext') || el.innerText));
+  const timeShown = () => {
+    const p = parts();
+    if (p.hours && p.minutes) return valueOf(p.hours) + ':' + valueOf(p.minutes) + ' ' + valueOf(p.meridiem);
+    const one = all('input').find(el => /^\d{1,2}:\d{2}\s*([AP]M)?$/i.test(norm(el.value)));
+    return one ? norm(one.value) : '';
+  };
+  // The button that sends the post: the lowest one that says so.
+  const sender = () => buttons(/^(Publish|Schedule)$/).sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+  const off = el => !el || el.disabled === true || el.getAttribute('aria-disabled') === 'true';
+  const pageName = () => {
+    const w = word(/^Post to$/);
+    for (let p = w, up = 0; p && up < 4; p = p.parentElement, up++) {
+      const lines = (p.innerText || '').split('\n').map(norm).filter(Boolean);
+      const at = lines.indexOf('Post to');
+      if (at >= 0 && lines[at + 1]) return lines[at + 1];
+    }
+    return '';
+  };
+
+  const named = name => {
+    if (name === 'createPost') return buttons(/^Create post$/)[0];
+    if (name === 'addMedia') return buttons(/^Add (photo\/video|video|photos\/videos)$/i)[0];
+    if (name === 'fromDevice') return buttons(/upload from (your )?(computer|device)|^upload( video)?$/i)[0];
+    if (name === 'textbox') return textbox();
+    if (name === 'toggle') return toggle();
+    if (name === 'date') return dateBox();
+    if (name === 'time') return all('input').find(el => /^\d{1,2}:\d{2}\s*([AP]M)?$/i.test(norm(el.value)));
+    if (name === 'hours' || name === 'minutes' || name === 'meridiem') return parts()[name];
+    if (name === 'send') return sender();
+    if (/^#\d+$/.test(name)) return things()[+name.slice(1)];
+    return null;
+  };
+
+  const run = {
+    state: () => {
+      const is = composer();
+      const box = is ? textbox() : null;
+      const send = is ? sender() : null;
+      return {
+        login: /\/(login|checkpoint|two_step)/.test(location.pathname) || all('input[type=password]').length > 0,
+        composer: is,
+        home: !is && buttons(/^Create post$/).length > 0,
+        page: is ? pageName() : '',
+        media: is && /\d{3,4}\s*[×x]\s*\d{3,4}/.test(document.body.innerText),
+        textbox: !!box,
+        text: box ? norm(box.value !== undefined ? box.value : box.innerText) : '',
+        toggle: is && !!toggle(),
+        scheduled: is && isOn(toggle()),
+        date: is ? norm((dateBox() || {}).value) : '',
+        time: is ? timeShown() : '',
+        ready: is && !off(send),
+        send: send ? labelOf(send) : '',
+        said: ((document.body.innerText || '').match(/(your (post|video|reel) (is|was|has been) [^\n.]{0,40}(published|scheduled)|(post|reel|video) (published|scheduled))/i) || [''])[0],
+      };
+    },
+    // Where to put the finger, as parts of the width and height of what is shown.
+    spot: () => {
+      const el = named(arg);
+      if (!el) return { found: false };
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = el.getBoundingClientRect();
+      const v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight };
+      return { found: true, x: (r.left + r.width / 2 - v.offsetLeft) / v.width, y: (r.top + r.height / 2 - v.offsetTop) / v.height };
+    },
+    // Puts words into the text of the post.
+    write: () => {
+      const box = textbox();
+      if (!box) return { ok: false };
+      box.focus();
+      const has = () => norm(box.value !== undefined ? box.value : box.innerText).includes(norm(arg).slice(0, 15));
+      if (box.value !== undefined) {
+        const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value').set;
+        set.call(box, arg);
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      } else {
+        const sel = getSelection();
+        sel.selectAllChildren(box);
+        document.execCommand('insertText', false, arg);
+        if (!has()) {
+          const data = new DataTransfer();
+          data.setData('text/plain', arg);
+          box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        }
+      }
+      return { ok: has() };
+    },
+    // Puts a value into a field: [name, value].
+    fill: () => {
+      const [name, value] = JSON.parse(arg);
+      const el = named(name);
+      if (!el) return { ok: false };
+      el.focus();
+      if (el.select) el.select();
+      document.execCommand('insertText', false, value);
+      if (el.value !== undefined && el.value !== value) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return { ok: true };
+    },
+    // Marks all of a field, so that what is typed next takes its place.
+    mark: () => {
+      const el = named(arg);
+      if (!el) return { ok: false };
+      el.focus();
+      if (el.select) el.select();
+      return { ok: true };
+    },
+    // What can be pressed or filled, for an AI that is asked to help and for finding faults.
+    list: () => ({ things: things().slice(0, 90).map((el, n) => ({ n, what: el.getAttribute('role') || el.tagName.toLowerCase(), label: labelOf(el).slice(0, 60) })).filter(t => t.label || t.what !== 'a') }),
+  };
+  try {
+    return JSON.stringify(run[op]());
+  } catch (e) {
+    return JSON.stringify({ error: String(e) });
+  }
+})
