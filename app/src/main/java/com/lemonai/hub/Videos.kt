@@ -164,6 +164,34 @@ object Videos {
         }
     }
 
+    /** [count] clear moments from all over the video, for an AI that has to know what it looks like. */
+    fun frames(file: File, count: Int = 4, side: Int = 1280): List<Bitmap> {
+        val reader = MediaMetadataRetriever()
+        try {
+            reader.setDataSource(file.path)
+            val length = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return emptyList()
+            return (0 until count).mapNotNull { n ->
+                // Two looks at each stretch. A black or blurred moment has little contrast.
+                listOf(0.35, 0.7).mapNotNull { at -> reader.getFrameAtTime((length * 1000 * (n + at) / count).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }
+                    .maxByOrNull(::contrast)
+            }.map { frame ->
+                val scale = minOf(1f, side.toFloat() / maxOf(frame.width, frame.height))
+                if (scale == 1f) frame else Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt(), (frame.height * scale).toInt(), true)
+            }
+        } catch (_: Exception) {
+            return emptyList()
+        } finally {
+            reader.release()
+        }
+    }
+
+    private fun contrast(frame: Bitmap): Double {
+        val small = Bitmap.createScaledBitmap(frame, 24, 24, true)
+        val light = (0 until 576).map { small.getPixel(it % 24, it / 24).let { c -> (android.graphics.Color.red(c) * 3 + android.graphics.Color.green(c) * 6 + android.graphics.Color.blue(c)) / 10.0 } }
+        val mean = light.average()
+        return light.sumOf { (it - mean) * (it - mean) }
+    }
+
     /** Deletes the videos that no chat uses any more. New ones may not be in a chat yet. */
     fun prune(context: Context, texts: Sequence<String>) {
         val files = dir(context).listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L }.orEmpty()

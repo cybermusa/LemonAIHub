@@ -37,11 +37,14 @@ class FacebookPoster(private val page: Page) {
         class Unsure(val page: String) : Result()
     }
 
+    /** The name of the page as it was last seen. It is not in every look. */
+    private var shownPage = ""
+
     private class Stop(val why: String) : Exception(why)
 
     private suspend fun state(): JSONObject {
         if (!page.open) throw Stop("The Facebook screen was closed, so nothing more was done.")
-        return page.run("state") ?: JSONObject()
+        return (page.run("state") ?: JSONObject()).also { now -> now.optString("page").takeIf { it.isNotBlank() }?.let { shownPage = it } }
     }
 
     /** Waits until [done] of the page holds, and returns that look at it. */
@@ -135,7 +138,7 @@ class FacebookPoster(private val page: Page) {
             now = state()
             if (at == null && now.optBoolean("scheduled")) throw Stop("The switch for date and time was on.")
             if (now.optString("send") != word || !now.optBoolean("ready")) throw Stop("The $word button was not ready.")
-            name = now.optString("page")
+            name = shownPage
             pressing(name)
             pressed = true
             page.note(if (at != null) "Scheduling" else "Publishing")

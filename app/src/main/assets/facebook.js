@@ -61,14 +61,13 @@
   // The button that sends the post: the lowest one that says so.
   const sender = () => buttons(/^(Publish|Schedule)$/).sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
   const off = el => !el || el.disabled === true || el.getAttribute('aria-disabled') === 'true';
+  // The name of the page stands in more than one place: where to post, in the preview, and at the story.
   const pageName = () => {
-    const w = word(/^Post to$/);
-    for (let p = w, up = 0; p && up < 4; p = p.parentElement, up++) {
-      const lines = (p.innerText || '').split('\n').map(norm).filter(Boolean);
-      const at = lines.indexOf('Post to');
-      if (at >= 0 && lines[at + 1]) return lines[at + 1];
-    }
-    return '';
+    const lines = (document.body.innerText || '').split('\n').map(norm).filter(Boolean);
+    const ok = t => t && t.length <= 75 && !/^(Post to|Media|Share to|Text|Facebook( Feed preview| story.*)?|Create post|Select.*|Share photos.*)$/i.test(t) ? t : '';
+    const after = w => { const i = lines.indexOf(w); return i < 0 ? '' : ok(lines[i + 1]); };
+    const now = lines.findIndex(t => /^Just now\b/.test(t));
+    return after('Post to') || (now > 0 ? ok(lines[now - 1]) : '') || after('Share to');
   };
 
   const named = name => {

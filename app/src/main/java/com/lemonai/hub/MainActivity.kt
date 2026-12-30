@@ -2765,7 +2765,7 @@ class MainActivity : AppCompatActivity() {
             val head = "**Part $n of $count: $title** (${length / 60}:${String.format(java.util.Locale.US, "%02d", length % 60)})"
             val notes = view.optJSONArray("notes")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
             val where = if (onPhone) "Saved on your phone in Movies/LimeAI." else "Tap the video to save it."
-            val post = Posts.of(filesDir, id, title, saved.parts.getJSONObject(n - 1).optString("story"))
+            val post = Posts.of(filesDir, id, if (count > 1) "Part $n of $count: $title" else title, saved.parts.getJSONObject(n - 1).optString("story"))
             val written = plan.getJSONArray("parts").getJSONObject(0)
             post.caption = written.optString("caption").trim().take(600).takeIf(Publish::english).orEmpty()
             post.tags = Publish.tags(written.opt("tags"))
@@ -2775,6 +2775,11 @@ class MainActivity : AppCompatActivity() {
             saved.made(n)
             made += text
             if (n != numbers.last()) tell("Part $n of $count is ready", title)
+        }
+        // After the videos, so that they never wait for a picture. Parts from before that have none get theirs too.
+        if (made.size == numbers.size) {
+            val here = thisChat.messages.filter { !it.isUser }.flatMap { Posts.videosIn(it.text) }.map { it.first }.toSet()
+            made += makeThumbs(Posts.all(filesDir).filter { it.video in here && videoKept(it.video) && !hasThumb(it) }, "", "Recap")
         }
         return made
     }
@@ -4411,6 +4416,8 @@ class MainActivity : AppCompatActivity() {
         val chat = thisChat.id
         val order = Publish.read(prompt, java.time.LocalDateTime.now())
         val before = waiting[chat]
+        // While the page waits for a word, one about the thumbnail can be meant for it.
+        Publish.thumbs(prompt)?.takeIf { it.ids.isNotEmpty() || before !is Waiting.Stuck }?.let { return thumbsTurn(it) }
         if (order.id == null) {
             when {
                 before is Waiting.Again && Publish.saysYes(prompt) -> {
@@ -4424,7 +4431,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 before is Waiting.Stuck && Publish.saysGoOn(prompt) -> return postVideo(before.order, goOn = true)
                 before is Waiting.Stuck -> return tellPage(before, prompt)
-                else -> return answerPublish("Write the number of a video and what to do with it, for example \"123456 post\" or \"123456 schedule tomorrow 8pm\". The numbers stand under the videos and on the home of this mode.")
+                else -> return answerPublish("Write the number of a video and what to do with it, for example \"123456 post\", \"123456 schedule tomorrow 8pm\" or \"123456 thumbnail\". The numbers stand under the videos and on the home of this mode.")
             }
         }
         if (before != null) {
@@ -4453,13 +4460,7 @@ class MainActivity : AppCompatActivity() {
     /** Asks an AI for the caption of a video that has none. */
     private suspend fun writeCaption(video: Posts.Video) {
         val engine = EngineConfigStore.IDX_GEMINI
-        // A recap keeps the story of each part.
-        val part = Regex("^Part (\\d+) of \\d+").find(video.title)?.groupValues?.get(1)?.toIntOrNull()
-        val told = part?.let { n ->
-            sessions.firstOrNull { chat -> chat.messages.any { "(vid:${video.video}" in it.text } }
-                ?.let { Recap.Saved.of(filesDir, it.id) }?.parts?.optJSONObject(n - 1)?.optString("story")
-        }
-        val ask = Publish.captionAsk(video.title, told?.ifBlank { null } ?: Publish.story(video.story))
+        val ask = Publish.captionAsk(titleOf(video), storyOf(video))
         var found: Pair<String, String>? = null
         for (again in 0..1) {
             beginLive(engine)
@@ -4474,6 +4475,100 @@ class MainActivity : AppCompatActivity() {
         if (found != null) Posts.save(filesDir, video)
     }
 
+    /** The file of a video. One that the app had to delete for room is still in the gallery. */
+    private suspend fun videoFile(id: String): File? = withContext(Dispatchers.IO) {
+        Videos.file(applicationContext, id) ?: Videos.fromGallery(applicationContext, id) ?: Videos.download(applicationContext, id, USER_AGENT) {}
+    }
+
+    /** The title of a video, with its part when its chat knows that. */
+    private fun titleOf(video: Posts.Video): String {
+        if (Regex("^Part \\d+ of \\d+").containsMatchIn(video.title)) return video.title
+        val said = sessions.firstNotNullOfOrNull { chat -> chat.messages.firstOrNull { !it.isUser && "(vid:${video.video}" in it.text } }?.text ?: return video.title
+        return Posts.videosIn(said).firstOrNull { it.first == video.video }?.second?.takeIf { it.startsWith("Part ") } ?: video.title
+    }
+
+    /** What happens in a video. A recap keeps the story of each part. */
+    private fun storyOf(video: Posts.Video): String {
+        val part = Regex("^Part (\\d+) of \\d+").find(titleOf(video))?.groupValues?.get(1)?.toIntOrNull()
+        val told = part?.let { n ->
+            sessions.firstOrNull { chat -> chat.messages.any { "(vid:${video.video}" in it.text } }
+                ?.let { Recap.Saved.of(filesDir, it.id) }?.parts?.optJSONObject(n - 1)?.optString("story")
+        }
+        return told?.ifBlank { null } ?: Publish.story(video.story)
+    }
+
+    /** Whether the video has a thumbnail that is still on the phone. */
+    private fun hasThumb(video: Posts.Video) = Pictures.file(this, video.thumb) != null
+
+    /** Gemini makes a thumbnail for each of [videos], one after the other. Returns the answers. The first failure ends it. */
+    private suspend fun makeThumbs(videos: List<Posts.Video>, wish: String, details: String): List<String> {
+        val made = mutableListOf<String>()
+        for ((i, video) in videos.withIndex()) {
+            val title = titleOf(video)
+            val note = "Making the thumbnail of ${video.id}" + if (videos.size > 1) " (${i + 1} of ${videos.size})" else ""
+            val (thumb, why) = thumbFor(video, title, wish, note)
+            if (thumb == null) {
+                val rest = if (videos.size - i > 1) " Write \"all thumbnails\" in Publish to make the missing ones later." else " Write \"${video.id} thumbnail\" in Publish to try again."
+                addStatus("There is no thumbnail for ${video.id} yet. $why".trim() + rest)
+                break
+            }
+            // Read again: it may have been posted in the meantime.
+            val now = Posts.find(filesDir, video.id) ?: video
+            now.thumb = thumb
+            Posts.save(filesDir, now)
+            val saved = withContext(Dispatchers.IO) { Pictures.saveToGallery(applicationContext, thumb) } != null
+            val size = Pictures.shape(this, thumb)?.let { " \"${it.first}x${it.second}\"" }.orEmpty()
+            val text = "**Thumbnail of ${title.replace("*", "")}**\n\n![thumbnail](pic:$thumb$size)\n\nID **${video.id}**" +
+                (if (saved) "\n\nSaved on your phone in Pictures/LimeAI." else "")
+            addAnswer(text, null, "Gemini", details)
+            made += text
+        }
+        return made
+    }
+
+    /** The name of the picture, or null and why there is none. */
+    private suspend fun thumbFor(video: Posts.Video, title: String, wish: String, note: String): Pair<String?, String> {
+        val engine = EngineConfigStore.IDX_GEMINI
+        beginLive(engine)
+        setStepNote(note)
+        val file = videoFile(video.video) ?: return null to "The video is not on the phone any more."
+        val frames = withContext(Dispatchers.IO) {
+            Videos.frames(file).mapIndexed { n, frame ->
+                val to = workFile("frame-${video.id}-${n + 1}.jpg")
+                to.outputStream().use { frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+                StagedAttachment(Uri.fromFile(to), to.name, "image/jpeg") to (frame.height > frame.width)
+            }
+        }
+        if (frames.isEmpty()) return null to "The video could not be read."
+        val tall = frames[0].second
+        if (!attachFiles(engine, frames.map { it.first })) return null to ""
+        setStepNote(note)
+        var reply = sendAndWaitForReply(engine, Publish.thumbAsk(title, storyOf(video), Publish.partIn(title), tall, wish)) ?: return null to ""
+        var best: String? = null
+        for (round in 0..1) {
+            val id = picturesIn(reply).lastOrNull { !it.video }?.id
+            val size = id?.let { Pictures.shape(this, it) }
+            if (id != null) best = id
+            if (id != null && (size == null || (size.second > size.first) == tall) || round == 1) break
+            setStepNote(note)
+            reply = sendAndWaitForReply(
+                engine,
+                if (id == null) "There is no picture in your answer. Create the thumbnail itself now, as a picture."
+                else "The picture has the wrong shape. Create the same thumbnail again, ${if (tall) "vertical, 9:16" else "wide, 16:9"}."
+            ) ?: break
+        }
+        return best to if (best != null) "" else "Gemini made no picture. It said: \"${withoutPictures(MarkdownText.readable(reply)).replace(Regex("\\s+"), " ").take(160)}\"."
+    }
+
+    /** The thumbnails that the user asks for in a Publish chat. */
+    private suspend fun thumbsTurn(asked: Publish.Thumbs): List<String>? {
+        val all = Posts.all(filesDir)
+        asked.ids.firstOrNull { id -> all.none { it.id == id } }?.let { return answerPublish("There is no video with ID $it.") }
+        val videos = if (asked.ids.isNotEmpty()) asked.ids.map { id -> all.first { it.id == id } } else all.filter { videoKept(it.video) && !hasThumb(it) }
+        if (videos.isEmpty()) return answerPublish(if (all.isEmpty()) "There are no videos yet." else "All your videos have a thumbnail. For a new one, write its ID and \"thumbnail\".")
+        return makeThumbs(videos, asked.wish, "Publish").ifEmpty { null }
+    }
+
     private suspend fun postVideo(order: Publish.Order, goOn: Boolean = false): List<String>? {
         val video = Posts.find(filesDir, order.id!!) ?: return answerPublish("There is no video with ID ${order.id}.")
         val at = order.at
@@ -4483,12 +4578,7 @@ class MainActivity : AppCompatActivity() {
             return answerPublish("That time is too close now. Write the ID again with a later time.")
         }
         if (!facebookSignedIn()) return answerPublish("Sign in to Facebook first: Settings, then Facebook page. Then send the ID again.")
-        // A video that the app had to delete for room is still in the gallery.
-        val file = withContext(Dispatchers.IO) {
-            Videos.file(applicationContext, video.video)
-                ?: Videos.fromGallery(applicationContext, video.video)
-                ?: Videos.download(applicationContext, video.video, USER_AGENT) {}
-        } ?: return answerPublish("The video of ${video.id} is not on the phone any more, so it cannot be posted.")
+        val file = videoFile(video.video) ?: return answerPublish("The video of ${video.id} is not on the phone any more, so it cannot be posted.")
         if (video.caption.isBlank() || !Publish.english(video.text)) writeCaption(video)
         val script = facebookScript()
 

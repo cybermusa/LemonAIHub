@@ -22,13 +22,15 @@ object Posts {
         var caption: String = "",
         var tags: String = "",
         /** Each time the send button was pressed: the page, when, and the planned time or 0. */
-        val posted: MutableList<JSONObject> = mutableListOf()
+        val posted: MutableList<JSONObject> = mutableListOf(),
+        /** The picture that Gemini made for it, by its name in [Pictures]. */
+        var thumb: String = ""
     ) {
         /** What goes into the text of the post. */
         val text: String get() = listOf(caption, tags).filter { it.isNotBlank() }.joinToString("\n\n")
 
         fun json() = JSONObject().put("id", id).put("video", video).put("title", title).put("story", story)
-            .put("caption", caption).put("tags", tags).put("posted", JSONArray(posted))
+            .put("caption", caption).put("tags", tags).put("posted", JSONArray(posted)).put("thumb", thumb)
     }
 
     private fun file(dir: File) = File(dir, "posts.json")
@@ -42,7 +44,7 @@ object Posts {
             val posted = o.optJSONArray("posted") ?: JSONArray()
             Video(
                 o.getString("id"), o.getString("video"), o.optString("title"), o.optString("story"), o.optString("caption"), o.optString("tags"),
-                (0 until posted.length()).map { posted.getJSONObject(it) }.toMutableList()
+                (0 until posted.length()).map { posted.getJSONObject(it) }.toMutableList(), o.optString("thumb")
             )
         }
     } catch (_: java.io.IOException) {
@@ -266,6 +268,49 @@ object Publish {
         "Write a caption in English of one or two short lines that makes people watch and does not give the ending away, " +
         "and 5 to 8 English hashtags that people search for. No Hindi and no Bangla in either.\n" +
         "Answer with one json code block and nothing else, exactly like this:\n```json\n{\"caption\":\"...\",\"tags\":[\"#...\",\"#...\"]}\n```"
+
+    /** Thumbnails that the user asks for: of the videos [ids], or of all that have none when it is empty. */
+    class Thumbs(val ids: List<String>, val wish: String)
+
+    private val thumbWord = Regex(nfc("[a-z]*thum[a-z]*|thamb[a-z]*|[\\u0980-\\u09FF]*থাম্ব[\\u0980-\\u09FF]*"))
+    private val making = set(
+        "make", "create", "all", "new", "for", "of", "every", "missing", "banao", "baniye", "banai", "banay", "sob", "shob", "sobgulo", "sobgulor", "notun", "er",
+        "বানাও", "বানায়", "বানিয়ে", "বানাই", "বানাইয়া", "বানান", "তৈরি", "নতুন", "সব", "সবগুলো", "সবগুলোর", "সকল", "এর", "র", "গুলো", "গুলোর", "ভিডিওর", "ভিডিওগুলোর", "একটা"
+    )
+
+    fun thumbs(text: String): Thumbs? {
+        val said = plain(text)
+        val all = words(said)
+        // With a word about posting it is an order to post.
+        if (all.none(thumbWord::matches) || all.any { it in refusing || it in sending - harmlessHere || it in planning }) return null
+        val id = Regex("(?<!\\d)\\d{6}(?!\\d)")
+        val more = all.filterNot { id.matches(it) || thumbWord.matches(it) || it in making || it in harmless }
+        return Thumbs(id.findAll(said).map { it.value }.distinct().toList(), if (more.isEmpty()) "" else id.replace(nfc(text), "").trim().take(400))
+    }
+
+    private val harmlessHere = set("now", "ekhon", "akhon", "এখন", "এখনই", "এক্ষুনি")
+
+    /** The number of the part that a title begins with. A video in one piece has none. */
+    fun partIn(title: String): Int? = Regex("^Part (\\d+) of (\\d+)").find(title)?.takeIf { it.groupValues[2] != "1" }?.groupValues?.get(1)?.toIntOrNull()
+
+    fun thumbAsk(title: String, story: String, part: Int?, tall: Boolean, wish: String): String {
+        val name = title.replace(Regex("^Part \\d+ of \\d+:?\\s*"), "").take(120)
+        val badge = if (part == null) "" else "- A clear badge with exactly these words: PART $part. It is easy to see, but smaller than the headline.\n"
+        return "Create a picture: the thumbnail of a short drama video for Facebook. The attached pictures are frames of this video.\n" +
+            "The video is called: $name\n" + (if (story.isNotBlank()) "What happens in it:\n${story.take(1200)}\n" else "") +
+            "What the thumbnail has to be:\n" +
+            "- ${if (tall) "Vertical, 9:16" else "Wide, 16:9"}, filling the whole picture, sharp and in high quality.\n" +
+            "- The same people as in the frames, with the same faces, hair and clothes. Not a collage of the frames, but one new, strong scene in their style.\n" +
+            "- One main person large and close, with a strong feeling on the face, and behind or beside them what threatens or surprises them. It raises a question and does not give the ending away.\n" +
+            "- Like the poster of a film made by a professional designer: dramatic light, rich colours, strong contrast, a clear foreground and a calm background.\n" +
+            "- A headline of 2 to 4 short English words that makes people curious, in very large, bold letters with an outline or shadow, easy to read on a small phone, spelled correctly.\n" + badge +
+            "- No other words at all. The subtitles, logos and watermarks of the frames are not in it.\n" +
+            "- Faces${if (part == null) " and headline" else ", headline and badge"} stay away from the edges, above all from the ${if (tall) "top and the bottom fifth" else "corners"}, because Facebook covers those.\n" +
+            (if (part == null) "" else "- All parts of this series look like they belong together: the same kind of letters, and the badge in the same place.\n") +
+            "- Nothing bloody and nobody undressed.\n" +
+            (if (wish.isBlank()) "" else "The user also wants this: $wish\n") +
+            "Make the picture itself now, only one, and do not only describe it."
+    }
 
     /** The first json in an answer that has [key]. */
     private fun jsonWith(answer: String, key: String): JSONObject? {

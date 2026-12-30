@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Publishing: the caption is looked for on the whole page before Schedule or Publish, so posting goes on when everything is in place."
+          body: "Gemini makes a professional thumbnail with a headline and the part number for every recap video, and for older ones when you write all thumbnails in Publish. The name of your page is shown after posting."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip
