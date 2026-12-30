@@ -6,6 +6,7 @@ on:
     # Other files in this repository are no reason for a new version of the app.
     paths:
       - "app/**"
+      - "pc/**"
       - "gradle/**"
       - "*.gradle.kts"
       - "gradle.properties"
@@ -45,6 +46,9 @@ jobs:
           # Always the same name, so that releases/latest/download/LimeAI.apk is the newest version.
           signing/sign.sh app/build/outputs/apk/release/app-release.apk release-apk/LimeAI.apk
 
+      - name: Pack the PC program
+        run: cd pc && zip -r -q ../release-apk/LimeAI-PC.zip . -x 'data/*' 'python/*' 'tools/*' '*__pycache__*'
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -56,6 +60,8 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Videos look designed, and no two look the same. The motion kit has 14 finished scene designs with three arrangements each, so places, sizes, fonts and movement are right by themselves. Claude chooses the scenes and the words, Gemini writes the code, and the next video takes other arrangements. The colours fit the subject, or are the ones you name. For a story, a lesson or a special wish, a scene can still be drawn freely. All scenes come in one answer, which is faster and keeps the phone cooler."
-          files: release-apk/*.apk
+          body: "New: your Windows PC can cut recap videos for you. Download LimeAI-PC.zip on the PC, run Setup.bat, and connect it in Settings, My PC. Then send a video link in a Team chat and ask for a recap: Gemini looks for the best moments, Claude writes a Hindi script, you say yes, and the PC cuts a vertical video with captions, voice (with a free Gemini API key) and your music."
+          files: |
+            release-apk/LimeAI.apk
+            release-apk/LimeAI-PC.zip
           make_latest: true

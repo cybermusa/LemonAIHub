@@ -53,6 +53,15 @@ The AIs of a team also help each other:
 | **Backup** | Save your chats where you want and bring them back on a new phone. |
 | **Light and dark** | One calm look that follows your phone, or your own choice. |
 
+## Recap videos with your PC
+
+Your own Windows computer can do the heavy video work. Send a video link in a Team chat and ask for a recap: Gemini looks for the best moments, Claude writes a Hindi script, you check it, and the PC cuts a vertical video with captions, voice and music. It comes back to the chat and is saved on your phone.
+
+1. On the PC, download [LimeAI-PC.zip](https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip), unpack it and run `Setup.bat`.
+2. In the app, open Settings, then My PC, and type the address and code that the PC window shows.
+
+The full guide is in [pc/GUIDE-bn.md](pc/GUIDE-bn.md) (Bangla) and [pc/README.md](pc/README.md). Use videos that you made or have permission to use.
+
 ## A look inside
 
 <p align="center">

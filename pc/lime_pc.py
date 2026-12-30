@@ -519,7 +519,7 @@ def segment(job, source, info, line, voice, title, name):
         mix.append("anullsrc=r=48000:cl=stereo[a]")
     job.ffmpeg(inputs + [
         "-filter_complex", video + ";" + ";".join(mix), "-map", "[v]", "-map", "[a]", "-t", length,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-r", "30",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "3500k", "-bufsize", "7000k", "-r", "30",
         "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", f"work/{name}.mkv",
     ], "Cutting a scene")
     return length
@@ -777,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer({"error": "This phone is not paired with the PC."}, 401)
         if method == "GET" and path == ["status"]:
             return self.answer({
-                "name": socket.gethostname(), "version": VERSION, "voice": bool(config().get("gemini_key")),
+                "name": socket.gethostname(), "version": VERSION, "addresses": [f"{a}:{PORT}" for a in addresses()], "voice": bool(config().get("gemini_key")),
                 "ready": all(tool(n) for n in ("ffmpeg", "ffprobe")),
                 "free": shutil.disk_usage(HOME).free,
                 "inbox": sorted(p.name for p in INBOX.iterdir() if p.suffix.lower() in VIDEO_TYPES)[:50] if INBOX.is_dir() else [],

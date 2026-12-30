@@ -2,6 +2,7 @@
 <!-- Android 11 and older. The GitHub sign-in must not leave this phone. With pictures and videos the chats would be too big to be kept at all. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="limeai_github_prefs.xml" />
+    <exclude domain="sharedpref" path="limeai_pc.xml" />
     <exclude domain="file" path="pictures/" />
     <exclude domain="file" path="videos/" />
     <exclude domain="file" path="files/" />
