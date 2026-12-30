@@ -1874,9 +1874,12 @@ class MainActivity : AppCompatActivity() {
     private class GitHubContext(val note: String, val project: File?)
 
     /** Returns the answers with all their files, or null when there is none. */
-    private suspend fun runAi(prompt: String, files: List<StagedAttachment>, github: GitHubContext? = null): List<String>? =
-        if (thisChat.mode != MODE_TEAM) runSingle(prompt, files, github)
-        else (if (github == null) recapTurn(prompt, files) else null)?.invoke() ?: runTeam(prompt, files, github)
+    private suspend fun runAi(prompt: String, files: List<StagedAttachment>, github: GitHubContext? = null): List<String>? {
+        if (thisChat.mode != MODE_TEAM) return runSingle(prompt, files, github)
+        // A recap that fails has said why. Its words are not for the AIs after that.
+        val recap = if (github == null) recapTurn(prompt, files) else null
+        return if (recap != null) recap() else runTeam(prompt, files, github)
+    }
 
     /** Starts the work of the open chat. It ends with an answer, a failure or the stop button, wherever the user is then. */
     private fun launchTask(quiet: Boolean = false, engine: Int = -1, group: Long = 0, block: suspend () -> Unit) {
