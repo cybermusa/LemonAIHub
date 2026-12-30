@@ -406,6 +406,8 @@ class MainActivity : AppCompatActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         leftAtWork = false
+        // Back from the page where installing updates is allowed.
+        AppUpdater.resume(this, mainScope)
         binding.root.post { if (!isDestroyed && runInView()?.live != null) showLive() }
     }
 
@@ -2489,22 +2491,67 @@ class MainActivity : AppCompatActivity() {
 
     /** What a message of a team chat does when it is about a recap, or null when it is not. */
     private fun recapTurn(prompt: String, files: List<StagedAttachment>): (suspend () -> List<String>?)? {
-        val answered = thisChat.messages.lastOrNull { !it.isUser && !it.isStatus }
-        val plan = answered?.takeIf { Recap.MARK in it.text && Crew.PLAN_QUESTION in it.text }
         val link = Recap.linkIn(prompt)
         val video = files.firstOrNull { it.mimeType.startsWith("video/") }
+        if ((link != null || video != null) && Recap.wanted(prompt)) return suspend { startRecap(prompt, link, video) }
+        if (link != null || files.isNotEmpty()) return null
+        val saved = Recap.Saved.of(filesDir, thisChat.id) ?: return null
+        val redo = Recap.redo(prompt)?.takeIf { it in 1..saved.parts.length() }
         return when {
-            (link != null || video != null) && Recap.wanted(prompt) -> suspend { startRecap(prompt, link, video) }
-            plan != null && files.isEmpty() && Crew.isYes(prompt) -> suspend { makeRecap(plan) }
-            plan != null && files.isEmpty() && link == null && Recap.changes(prompt) -> suspend { changeRecap(prompt, plan) }
+            redo != null -> suspend { recapWork { pc -> makeParts(pc, saved, listOf(redo), "${saved.wish}\nAbout this part: $prompt") } }
+            saved.missing.isNotEmpty() && Recap.goesOn(prompt) -> suspend { recapWork { pc -> makeParts(pc, saved, saved.missing, saved.wish) } }
             else -> null
         }
     }
 
     private suspend fun <T> onPc(work: () -> T): T = withContext(Dispatchers.IO) { work() }
 
+    /** Runs [work] with a PC that is paired, ready and new enough, and says what went wrong with it. */
+    private suspend fun recapWork(work: suspend (PcLink) -> List<String>): List<String>? {
+        val pc = PcLink(this)
+        if (!pc.isPaired) {
+            addStatus("To cut videos, connect your PC first: Settings, then My PC.")
+            return emptyList()
+        }
+        try {
+            beginLive(EngineConfigStore.IDX_GEMINI)
+            setStepNote("Asking your PC")
+            readyPc(pc)
+            return work(pc)
+        } catch (e: PcLink.Trouble) {
+            addStatus(e.message.orEmpty())
+        } catch (e: java.io.IOException) {
+            addStatus("The connection to the PC broke: ${e.message}")
+        } catch (_: org.json.JSONException) {
+            addStatus("The PC sent something that this app does not understand. Is the program on the PC the newest one?")
+        }
+        return null
+    }
+
+    /** The program on the PC keeps up with the app: it is told to take its own newer version. */
+    private suspend fun readyPc(pc: PcLink) {
+        var status = onPc { pc.status() }
+        if (status.optInt("version") < PcLink.NEEDED) {
+            setStepNote("Updating the program on your PC")
+            val old = "The program on your PC is old. Download LimeAI-PC.zip again, copy its files into the same folder, " +
+                "close the black window and run Setup.bat once. From then on it updates itself."
+            try {
+                onPc { pc.call("POST", "/update") }
+            } catch (_: PcLink.Trouble) {
+                throw PcLink.Trouble(old)
+            }
+            var tries = 0
+            while (status.optInt("version") < PcLink.NEEDED) {
+                if (++tries > 30) throw PcLink.Trouble(old)
+                delay(2000)
+                status = runCatching { onPc { pc.status() } }.getOrDefault(status)
+            }
+        }
+        if (!status.optBoolean("ready")) throw PcLink.Trouble("The video tools are missing on the PC. Run Setup.bat there once more.")
+    }
+
     /** Shows what the PC does until its work is in the state [done]. The stop button stops the PC too. */
-    private suspend fun watchPc(pc: PcLink, job: String, done: String): JSONObject {
+    private suspend fun watchPc(pc: PcLink, job: String, done: String, about: String = ""): JSONObject {
         var lost = 0
         try {
             while (true) {
@@ -2519,7 +2566,7 @@ class MainActivity : AppCompatActivity() {
                     done -> return view
                     "error", "stopped" -> throw PcLink.Trouble(view.optString("message"))
                 }
-                if (view != null) setStepNote("PC: ${view.optString("message")}" + view.optInt("progress").let { if (it in 1..99) " ($it%)" else "" })
+                if (view != null) setStepNote("${about}PC: ${view.optString("message")}" + view.optInt("progress").let { if (it in 1..99) " ($it%)" else "" })
                 delay(2000)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2528,59 +2575,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** The PC gets the video, then Gemini looks at it part by part, and Claude writes the plan. */
-    private suspend fun startRecap(prompt: String, link: String?, video: StagedAttachment?): List<String>? {
-        val pc = PcLink(this)
-        if (!pc.isPaired) {
-            addStatus("To cut videos, connect your PC first: Settings, then My PC.")
-            return emptyList()
+    /** The PC gets the video, Gemini looks at it piece by piece, Claude plans the parts, and they are made. */
+    private suspend fun startRecap(prompt: String, link: String?, video: StagedAttachment?): List<String>? = recapWork { pc ->
+        // "continue" from now on means this video, not the one before it.
+        Recap.Saved.forget(filesDir, thisChat.id)
+        val job = if (link != null) onPc { pc.call("POST", "/jobs", JSONObject().put("url", link)) }.getString("id") else {
+            setStepNote("Sending the video to your PC")
+            sendToPc(pc, video!!)
         }
-        val answers = mutableListOf<String>()
-        try {
-            beginLive(EngineConfigStore.IDX_GEMINI)
-            setStepNote("Asking your PC")
-            if (!onPc { pc.status() }.optBoolean("ready")) throw PcLink.Trouble("The video tools are missing on the PC. Run Setup.bat there once more.")
-            val job = if (link != null) onPc { pc.call("POST", "/jobs", JSONObject().put("url", link)) }.getString("id") else {
-                setStepNote("Sending the video to your PC")
-                sendToPc(pc, video!!)
+        val look = watchPc(pc, job, "ready")
+        val seconds = look.getDouble("duration")
+        val srt = look.optString("subtitles").takeIf { it.isNotEmpty() && it != "null" }?.let { name ->
+            val file = workFile("pc-$name")
+            onPc { pc.download("/jobs/$job/look/$name", file); file.readText() }
+        }.orEmpty()
+        val chunks = look.getJSONArray("chunks")
+        val moments = mutableListOf<String>()
+        for (i in 0 until chunks.length()) {
+            val chunk = chunks.getJSONObject(i)
+            val pictures = chunk.getJSONArray("pictures")
+            val names = (0 until pictures.length()).map { pictures.getString(it) } + listOfNotNull(chunk.optString("sound").takeIf { it.isNotEmpty() && it != "null" })
+            val start = chunk.getDouble("start")
+            val end = chunk.getDouble("end")
+            val about = "Watching the video, ${i + 1} of ${chunks.length()}"
+            beginLive(EngineConfigStore.IDX_GEMINI, "Claude plans the parts")
+            setStepNote(about)
+            val got = names.map { name ->
+                val file = workFile("$job-$name")
+                onPc { pc.download("/jobs/$job/look/$name", file) }
+                StagedAttachment(Uri.fromFile(file), name, if (name.endsWith(".jpg")) "image/jpeg" else "audio/mp4")
             }
-            val look = watchPc(pc, job, "ready")
-            val srt = look.optString("subtitles").takeIf { it.isNotEmpty() && it != "null" }?.let { name ->
-                val file = workFile("pc-$name")
-                onPc { pc.download("/jobs/$job/look/$name", file); file.readText() }
-            }.orEmpty()
-            val chunks = look.getJSONArray("chunks")
-            val moments = mutableListOf<String>()
-            for (i in 0 until chunks.length()) {
-                val chunk = chunks.getJSONObject(i)
-                val pictures = chunk.getJSONArray("pictures")
-                val names = (0 until pictures.length()).map { pictures.getString(it) } + listOfNotNull(chunk.optString("sound").takeIf { it.isNotEmpty() && it != "null" })
-                val start = chunk.getDouble("start")
-                val end = chunk.getDouble("end")
-                beginLive(EngineConfigStore.IDX_GEMINI, "Claude writes the plan")
-                setStepNote("Getting part ${i + 1} of ${chunks.length()} from your PC")
-                val got = names.map { name ->
-                    val file = workFile("$job-$name")
-                    onPc { pc.download("/jobs/$job/look/$name", file) }
-                    StagedAttachment(Uri.fromFile(file), name, if (name.endsWith(".jpg")) "image/jpeg" else "audio/mp4")
-                }
-                val ask = Recap.look(i + 1, chunks.length(), start, end, names.any { it.endsWith(".m4a") }, Recap.subtitles(srt, start, end))
-                val done = getDone(EngineConfigStore.IDX_GEMINI, "Recap", "Claude writes the plan", false) { engine, _, _ ->
-                    if (attachFiles(engine, got)) sendAndWaitForReply(engine, ask) else null
-                } ?: return answers.ifEmpty { null }
-                addAnswer(done.text, null, done.who, "Recap", done.engine)
-                answers += done.text
-                moments += done.text
-            }
-            return writePlan(pc, job, Recap.plan(prompt, look.getDouble("duration"), moments), answers)
-        } catch (e: PcLink.Trouble) {
-            addStatus(e.message.orEmpty())
-        } catch (e: java.io.IOException) {
-            addStatus("The connection to the PC broke: ${e.message}")
-        } catch (_: org.json.JSONException) {
-            addStatus("The PC sent something that this app does not understand. Is the program on the PC the newest one?")
+            val ask = Recap.look(i + 1, chunks.length(), start, end, names.any { it.endsWith(".m4a") }, Recap.subtitles(srt, start, end))
+            val done = getDone(EngineConfigStore.IDX_GEMINI, "Recap", "Claude plans the parts", false) { engine, _, _ ->
+                setStepNote(about)
+                if (attachFiles(engine, got)) sendAndWaitForReply(engine, ask) else null
+            } ?: return@recapWork emptyList()
+            moments += done.text
         }
-        return answers.ifEmpty { null }
+
+        val parts = askForRecap(Recap.outline(prompt, seconds, moments), "Planning the parts", Recap::outlineIn) ?: return@recapWork emptyList()
+        val captions = !Recap.burned(moments)
+        val saved = Recap.Saved.create(filesDir, thisChat.id, job, prompt, seconds, captions, parts.first, moments)
+        val list = (0 until saved.parts.length()).joinToString("\n") { i ->
+            val part = saved.parts.getJSONObject(i)
+            "${i + 1}. ${part.optString("title")} (${Recap.time(part.optDouble("from"))} to ${Recap.time(part.optDouble("to"))})"
+        }
+        val count = saved.parts.length()
+        val intro = (if (count == 1) "**Making 1 video**" else "**Making $count videos.** They arrive one by one. If it stops, write \"continue\".") +
+            "\n\n$list" + if (captions) "" else "\n\nThe video has English subtitles of its own, so none are added."
+        addAnswer(intro, null, parts.second.who, "Recap", parts.second.engine)
+        listOf(intro) + makeParts(pc, saved, saved.missing, prompt)
+    }
+
+    /** Asks Claude, or whoever stands in, until [read] finds what is wanted in the answer. */
+    private suspend fun <T> askForRecap(ask: String, about: String, read: (String) -> T?): Pair<T, Done>? {
+        beginLive(EngineConfigStore.IDX_CLAUDE)
+        val done = getDone(EngineConfigStore.IDX_CLAUDE, "Recap", "", false) { engine, goOn, _ ->
+            setStepNote(about)
+            sendAndWaitForReply(engine, ask + goOn)
+        } ?: return null
+        read(done.text)?.let { return it to done }
+        beginLive(done.engine)
+        val again = sendAndWaitForReply(done.engine, Recap.repair("there is no complete json code block in the answer")) ?: return null
+        read(again)?.let { return it to done }
+        val retry = if (Recap.Saved.of(filesDir, thisChat.id) != null) "Write \"continue\" to try again." else "Send the link again to try once more."
+        addStatus("The answer had no complete script. $retry")
+        return null
     }
 
     private suspend fun sendToPc(pc: PcLink, video: StagedAttachment): String {
@@ -2599,78 +2659,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun writePlan(pc: PcLink, job: String, ask: String, answers: MutableList<String>): List<String>? {
-        beginLive(EngineConfigStore.IDX_CLAUDE)
-        val done = getDone(EngineConfigStore.IDX_CLAUDE, "Recap", "", false) { engine, goOn, _ -> sendAndWaitForReply(engine, ask + goOn) }
-            ?: return answers.ifEmpty { null }
-        var text = done.text
-        var plan = Recap.planIn(text)
-        if (plan == null) {
-            beginLive(done.engine)
-            text = sendAndWaitForReply(done.engine, Recap.repair("there is no complete json code block in the answer")) ?: return answers.ifEmpty { null }
-            plan = Recap.planIn(text)
-        }
-        if (plan == null) {
-            addAnswer(text, null, done.who, "Recap", done.engine)
-            addStatus("There is no complete plan in this answer. Send the link again to start over.")
-            return answers + text
-        }
-        val shown = Recap.message(job, text, plan) + Crew.PLAN_CARD
-        addAnswer(shown, null, done.who, "Recap", done.engine)
-        return answers + shown
-    }
-
-    private suspend fun changeRecap(wish: String, plan: ChatMessage): List<String>? {
-        val old = Recap.planIn(plan.text) ?: return null
-        return writePlan(PcLink(this), old.optString("pcJob"), Recap.change(wish, old.toString()), mutableListOf())
-    }
-
-    /** The user said yes: the PC makes the videos, and they come into the chat and onto the phone. */
-    private suspend fun makeRecap(plan: ChatMessage): List<String>? {
-        val pc = PcLink(this)
-        val wanted = Recap.planIn(plan.text) ?: return null
-        val job = wanted.optString("pcJob")
-        val engine = plan.engine.takeIf { it >= 0 } ?: EngineConfigStore.IDX_CLAUDE
-        try {
+    /** One part after the other: its script, then the PC cuts it, and it comes into the chat and onto the phone. */
+    private suspend fun makeParts(pc: PcLink, saved: Recap.Saved, numbers: List<Int>, wish: String): List<String> {
+        val count = saved.parts.length()
+        val made = mutableListOf<String>()
+        for (n in numbers) {
+            val about = if (count > 1) "Part $n of $count. " else ""
+            val script = askForRecap(Recap.script(wish, saved.parts, n, saved.moments, saved.seconds), "${about}Writing the script", Recap::planIn) ?: break
+            val engine = script.second.engine
             beginLive(engine)
-            setStepNote("Giving the plan to your PC")
+            setStepNote("${about}Giving the script to your PC")
+            suspend fun render(plan: JSONObject) {
+                val part = plan.getJSONArray("parts").getJSONObject(0).put("number", n)
+                val order = JSONObject().put("captions", saved.captions).put("parts", org.json.JSONArray().put(part))
+                onPc { pc.call("POST", "/jobs/${saved.job}/render", JSONObject().put("plan", order)) }
+            }
             try {
-                onPc { pc.call("POST", "/jobs/$job/render", JSONObject().put("plan", wanted)) }
+                render(script.first)
             } catch (e: PcLink.Trouble) {
                 // The AI can correct times that lie outside of the video. Nothing else is its business.
                 if (!Regex("\\b(plan|line|part)\\b", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) throw e
                 beginLive(engine)
-                val again = sendAndWaitForReply(engine, Recap.repair(e.message.orEmpty())) ?: return null
-                val better = Recap.planIn(again) ?: throw e
-                onPc { pc.call("POST", "/jobs/$job/render", JSONObject().put("plan", better)) }
+                val better = sendAndWaitForReply(engine, Recap.repair(e.message.orEmpty()))?.let(Recap::planIn) ?: throw e
+                render(better)
             }
-            val made = watchPc(pc, job, "done")
-            val outputs = made.getJSONArray("outputs")
-            val videos = mutableListOf<String>()
-            var onPhone = 0
-            for (i in 0 until outputs.length()) {
-                val out = outputs.getJSONObject(i)
-                setStepNote("Bringing video ${i + 1} of ${outputs.length()} to the phone")
-                val id = Videos.newId()
-                val file = onPc { pc.read("/jobs/$job/out/${out.getString("name")}") { input, length -> Videos.save(this, id, input, length) } }
-                    ?: throw PcLink.Trouble("A video did not arrive whole. Write \"yes\" to try again.")
-                if (withContext(Dispatchers.IO) { Videos.saveToGallery(this@MainActivity, file) } != null) onPhone++
-                val length = out.optDouble("seconds").toInt()
-                videos += "**${out.optString("title").ifEmpty { "Part ${i + 1}" }}** (${length / 60}:${String.format(java.util.Locale.US, "%02d", length % 60)})\n\n![video-${i + 1}](vid:$id)"
-            }
-            val notes = made.optJSONArray("notes")?.let { n -> (0 until n.length()).map { n.getString(it) } }.orEmpty()
-            val where = if (onPhone == outputs.length()) "Saved on your phone in Movies/LimeAI." else "Tap the video to save it."
-            val text = (listOf("The video is ready. $where") + videos + notes).joinToString("\n\n")
+            val view = watchPc(pc, saved.job, "done", about)
+            val out = view.getJSONArray("outputs").getJSONObject(0)
+            setStepNote("${about}Bringing the video to the phone")
+            val id = Videos.newId()
+            val file = onPc { pc.read("/jobs/${saved.job}/out/${out.getString("name")}") { input, length -> Videos.save(this, id, input, length) } }
+                ?: throw PcLink.Trouble("A video did not arrive whole. Write \"continue\" to try again.")
+            val onPhone = withContext(Dispatchers.IO) { Videos.saveToGallery(this@MainActivity, file) } != null
+            val length = out.optDouble("seconds").toInt()
+            val title = out.optString("title").ifEmpty { saved.parts.getJSONObject(n - 1).optString("title") }
+            val head = "**Part $n of $count: $title** (${length / 60}:${String.format(java.util.Locale.US, "%02d", length % 60)})"
+            val notes = view.optJSONArray("notes")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            val where = if (onPhone) "Saved on your phone in Movies/LimeAI." else "Tap the video to save it."
+            val text = (listOf(head, "![video-$n](vid:$id)", where) + notes).joinToString("\n\n")
             addAnswer(text, null, "Your PC", "Recap")
-            return listOf(text)
-        } catch (e: PcLink.Trouble) {
-            addStatus(e.message.orEmpty())
-        } catch (e: java.io.IOException) {
-            addStatus("The connection to the PC broke: ${e.message}")
-        } catch (_: org.json.JSONException) {
-            addStatus("The PC sent something that this app does not understand. Is the program on the PC the newest one?")
+            saved.made(n)
+            made += text
+            if (n != numbers.last()) tell("Part $n of $count is ready", title)
         }
-        return null
+        return made
     }
 
     private fun showPc() {

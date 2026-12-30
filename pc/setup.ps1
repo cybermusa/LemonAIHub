@@ -40,6 +40,9 @@ try {
         Copy-Item -Force "$d\deno.exe" "$here\tools"
     }
 
+    # Downloaded files are marked, and Windows would ask about them at every start of the PC.
+    Unblock-File -Path "$here\Start.bat", "$here\Setup.bat", "$here\lime_pc.py"
+
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'LimeAI PC.lnk'))
     $link.TargetPath = "$here\Start.bat"
     $link.WorkingDirectory = $here

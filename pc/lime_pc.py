@@ -10,6 +10,7 @@ import ctypes
 import datetime
 import hashlib
 import hmac
+import io
 import json
 import os
 import queue
@@ -26,10 +27,15 @@ import time
 import urllib.error
 import urllib.request
 import wave
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
+# Where newer versions of this program come from.
+RELEASE = "https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip"
+SPEED = 1.6          # the narrator talks this much faster than the voice was made
+GROUP = 20           # lines that one voice request speaks
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("LIME_PC_HOME") or HERE / "data")
 PORT = int(os.environ.get("LIME_PC_PORT") or 8765)
@@ -258,8 +264,8 @@ def checked_plan(plan, duration):
         lines = part.get("lines") if isinstance(part, dict) else None
         if not isinstance(lines, list) or not lines:
             raise Fail(f'Part {n} needs "lines".')
-        if len(lines) > 80:
-            raise Fail(f"Part {n} has more than 80 lines.")
+        if len(lines) > 150:
+            raise Fail(f"Part {n} has more than 150 lines.")
         good = []
         for i, line in enumerate(lines, 1):
             try:
@@ -270,9 +276,12 @@ def checked_plan(plan, duration):
             if not 0 <= start < duration:
                 raise Fail(f'Line {i} of part {n} starts at {line["from"]}, but the video has {int(duration)} seconds.')
             say = " ".join(str(line.get("say") or "").split())[:400]
-            good.append({"say": say, "from": round(start, 2), "to": round(min(max(end, start + 0.8), duration), 2)})
-        parts.append({"title": " ".join(str(part.get("title") or "").split())[:60], "mood": str(part.get("mood") or "")[:30], "lines": good})
-    return {"title": str(plan.get("title") or "")[:100], "parts": parts}
+            sub = " ".join(str(line.get("sub") or "").split())[:400]
+            good.append({"say": say, "sub": sub, "from": round(start, 2), "to": round(min(max(end, start + 0.8), duration), 2)})
+        number = part.get("number")
+        number = number if isinstance(number, int) and 0 < number < 100 else n
+        parts.append({"number": number, "title": " ".join(str(part.get("title") or "").split())[:60], "mood": str(part.get("mood") or "")[:30], "lines": good})
+    return {"title": str(plan.get("title") or "")[:100], "captions": plan.get("captions") is not False, "parts": parts}
 
 
 # ------------------------------------------------------------------ voice
@@ -291,53 +300,74 @@ def gemini(path, key, body=None):
         return json.load(answer)
 
 
-def speech_model(key):
+def speech_models(key):
+    """The voices that this key offers, the best one for free use first."""
     wanted = config().get("voice_model")
     if wanted:
-        return wanted
+        return [wanted]
     names = [m["name"].split("/")[-1] for m in gemini("models?pageSize=200", key).get("models", [])
              if "tts" in m.get("name", "") and "generateContent" in m.get("supportedGenerationMethods", [])]
     if not names:
         raise Fail("This Gemini key offers no voice.")
     # The newest quick one: it has the most free requests.
-    return sorted(names, key=lambda n: ("flash" in n, n))[-1]
+    return sorted(names, key=lambda n: ("flash" in n, n), reverse=True)
 
 
-def speak(text, target, key, model, voice, job):
+USED_UP = "The free voice limit of Gemini is used up for now. Write \"continue\" later."
+
+
+def speak(text, target, key, models, voice, job):
     """One sound file from Gemini, which answers with plain samples."""
     body = {
-        "contents": [{"parts": [{"text": "Narrate in Hindi, as a gripping drama recap, clear and a little fast:\n\n" + text}]}],
+        "contents": [{"parts": [{"text": "Narrate in Hindi as a gripping drama recap, at a normal speaking pace. "
+                                         "Make a clear pause of one second between the paragraphs:\n\n" + text}]}],
         "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}},
     }
-    for attempt in range(5):
-        if job.stopped:
-            raise Fail("Stopped.")
-        try:
-            data = gemini(f"models/{model}:generateContent", key, body)["candidates"][0]["content"]["parts"][0]["inlineData"]
+    data = None
+    for model in models:
+        limited = False
+        for attempt in range(4):
+            if job.stopped:
+                raise Fail("Stopped.")
+            try:
+                data = gemini(f"models/{model}:generateContent", key, body)["candidates"][0]["content"]["parts"][0]["inlineData"]
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in (400, 401, 403):
+                    if model != models[0]:
+                        break
+                    raise Fail("Gemini does not accept the API key.")
+                limited = e.code == 429
+                if attempt < 3:
+                    time.sleep(20 if limited else 3)
+            except (KeyError, IndexError, urllib.error.URLError, TimeoutError):
+                time.sleep(3)
+        if data:
             break
-        except urllib.error.HTTPError as e:
-            if e.code in (400, 401, 403):
-                raise Fail("Gemini does not accept the API key.")
-            if e.code == 429 and attempt == 4:
-                raise Fail("The free voice limit of Gemini is used up. Try again later.")
-            time.sleep(20 if e.code == 429 else 3)
-        except (KeyError, IndexError, urllib.error.URLError, TimeoutError):
-            time.sleep(3)
-    else:
-        raise Fail("Gemini did not make the voice.")
+    if not data:
+        raise Fail(USED_UP if limited else "Gemini did not make the voice. Write \"continue\" to try again.")
     rate = int(next(iter(re.findall(r"rate=(\d+)", data.get("mimeType", ""))), 24000))
-    with wave.open(str(target), "wb") as out:
+    part = target.with_suffix(".part")
+    with wave.open(str(part), "wb") as out:
         out.setnchannels(1)
         out.setsampwidth(2)
         out.setframerate(rate)
         out.writeframes(base64.b64decode(data["data"]))
+    os.replace(part, target)
+
+
+def speed():
+    try:
+        return min(2.0, max(1.0, float(config().get("voice_speed") or SPEED)))
+    except (TypeError, ValueError):
+        return SPEED
 
 
 def trimmed(job, source, target, start=None, length=None):
     """The voice without the silence before and after it, so that a caption starts with the word."""
     cut = [] if start is None else ["-ss", start, "-t", length]
     quiet = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02"
-    job.ffmpeg(cut + ["-i", source, "-vn", "-af", f"{quiet},areverse,{quiet},areverse", "-ar", "48000", "-ac", "2",
+    job.ffmpeg(cut + ["-i", source, "-vn", "-af", f"{quiet},areverse,{quiet},areverse,atempo={speed()}", "-ar", "48000", "-ac", "2",
                       target], "Reading the voice")
     length = probe(job.folder / target)["duration"]
     if length < 0.15:
@@ -397,6 +427,10 @@ def voices(job, part, number, say):
         target = f"work/v{number}-{i + 1}.wav"
         done[i] = (target, trimmed(job, source, target, start, length))
 
+    def use_parts(group, file):
+        for i, (start, length) in zip(group, split_at_pauses(job, f"voice/{file.name}", [lines[i] for i in group])):
+            use(i, f"voice/{file.name}", start, length)
+
     spoken = [i for i, line in enumerate(lines) if line["say"]]
     single = {i: find_voice(job, f"p{number}_l{i + 1}") for i in spoken}
     whole = find_voice(job, f"p{number}")
@@ -404,27 +438,24 @@ def voices(job, part, number, say):
     if spoken and all(single.values()):
         for i in spoken:
             use(i, f"voice/{single[i].name}")
-    elif spoken and (whole or key):
-        if not whole:
-            model, voice = speech_model(key), config().get("voice_name") or "Charon"
-            try:
-                for i in spoken:
-                    say(f"Voice {i + 1} of {len(lines)}")
-                    target = job.folder / "voice" / f"p{number}_l{i + 1}.wav"
-                    stamp = target.with_suffix(".txt")
-                    if not target.exists() or read_json(stamp, "") != lines[i]["say"]:
-                        speak(lines[i]["say"], target, key, model, voice, job)
-                        write_json(stamp, lines[i]["say"])
-                    use(i, f"voice/{target.name}")
-                return done
-            except Fail as e:
-                if "limit" not in str(e):
-                    raise
-                # One request for the whole part needs far fewer of the free requests.
-                whole = job.folder / "voice" / f"p{number}.wav"
-                speak("\n\n".join(lines[i]["say"] for i in spoken), whole, key, model, voice, job)
-        for i, (start, length) in zip(spoken, split_at_pauses(job, f"voice/{whole.name}", [lines[i] for i in spoken])):
-            use(i, f"voice/{whole.name}", start, length)
+    elif spoken and whole:
+        use_parts(spoken, whole)
+    elif spoken and key:
+        models, voice = None, config().get("voice_name") or "Charon"
+        # Several lines in one request: the free use of Gemini counts requests.
+        count = -(-len(spoken) // GROUP)
+        size = -(-len(spoken) // count)
+        for g in range(count):
+            group = spoken[g * size:(g + 1) * size]
+            text = "\n\n".join(lines[i]["say"] for i in group)
+            say(f"Voice {g + 1} of {count}")
+            target = job.folder / "voice" / f"g{number}_{g + 1}.wav"
+            stamp = target.with_suffix(".txt")
+            if not target.exists() or read_json(stamp, "") != text:
+                models = models or speech_models(key)
+                speak(text, target, key, models, voice, job)
+                write_json(stamp, text)
+            use_parts(group, target)
     return done
 
 
@@ -492,12 +523,13 @@ def picture_filter(width, height):
             "scale=1080:1920,eq=brightness=-0.12[back];[b]scale=1080:-2[front];[back][front]overlay=0:(H-h)/2[p]")
 
 
-def segment(job, source, info, line, voice, title, name):
+def segment(job, source, info, line, voice, title, name, words=True):
     """One line of the plan: its scene, exactly as long as its voice."""
-    length = voice[1] + 0.16 if voice else min(15.0, max(1.5, line["to"] - line["from"]))
+    length = voice[1] + 0.1 if voice else min(15.0, max(1.5, line["to"] - line["from"]))
     length = round(round(length * 30) / 30, 4)
     start = max(0.0, min(line["from"], info["duration"] - length))
-    captions(job.folder / f"work/{name}.ass", line["say"], voice[1] if voice else length, length, title)
+    text = (line["sub"] or line["say"]) if words else ""
+    captions(job.folder / f"work/{name}.ass", text, voice[1] if voice else length, length, title)
     video = (picture_filter(info["width"], info["height"]) +
              f";[p]fps=30,tpad=stop_mode=clone:stop_duration={length},subtitles=work/{name}.ass,setsar=1,format=yuv420p[v]")
     inputs = ["-ss", start, "-t", length + 0.5, "-i", source.name]
@@ -544,24 +576,25 @@ def render(job, plan):
     total = sum(len(p["lines"]) for p in plan["parts"])
     done = 0
     outputs, notes = [], []
-    for n, part in enumerate(plan["parts"], 1):
+    for count, part in enumerate(plan["parts"], 1):
+        n = part["number"]
         work = job.folder / "work"
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
 
         def say(what):
-            job.set(state="rendering", message=f"Video {n} of {len(plan['parts'])}: {what}", progress=round(95 * done / total))
+            job.set(state="rendering", message=f"Video {count}: {what}" if len(plan["parts"]) > 1 else what, progress=round(95 * done / total))
 
         say("Voice")
         voice = voices(job, part, n, say)
         if any(line["say"] for line in part["lines"]) and not any(voice):
-            notes.append(f"Video {n} has captions but no voice, because there is no voice file and no Gemini key.")
+            notes.append(f"Video {n} has no voice, because there is no voice file and no Gemini key.")
         names = []
         for i, line in enumerate(part["lines"]):
             say(f"Scene {i + 1} of {len(part['lines'])}")
             name = f"s{i + 1:03d}"
             title = part["title"] if i == 0 else ""
-            segment(job, source, info, line, voice[i], title, name)
+            segment(job, source, info, line, voice[i], title, name, plan["captions"])
             names.append(name)
             done += 1
         say("Putting it together")
@@ -784,10 +817,19 @@ class Handler(BaseHTTPRequestHandler):
                 "free": shutil.disk_usage(HOME).free,
                 "inbox": sorted(p.name for p in INBOX.iterdir() if p.suffix.lower() in VIDEO_TYPES)[:50] if INBOX.is_dir() else [],
             })
+        if method == "POST" and path == ["update"]:
+            if any(j.data.get("state") in ("waiting", "downloading", "preparing", "rendering") for j in list(desk.jobs.values())):
+                raise Fail("The PC is busy. It updates later.")
+            if not update():
+                return self.answer({"updated": False, "version": VERSION})
+            self.answer({"updated": True, "version": VERSION})
+            self.server.again = True
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return None
         if method == "POST" and path == ["settings"]:
             wanted = self.body()
             settings = config()
-            for name in ("gemini_key", "voice_name", "voice_model"):
+            for name in ("gemini_key", "voice_name", "voice_model", "voice_speed"):
                 if name in wanted:
                     settings[name] = str(wanted[name]).strip()[:200]
             write_json(HOME / "config.json", settings)
@@ -866,6 +908,36 @@ class Handler(BaseHTTPRequestHandler):
             shutil.rmtree(job.folder, ignore_errors=True)
             return self.answer({"ok": True})
         return self.answer({"error": "Not found."}, 404)
+
+
+# ------------------------------------------------------------------ newer versions
+
+# Start.bat is left alone, because Windows is reading it while this program runs.
+UPDATED_FILES = ("lime_pc.py", "setup.ps1", "README.md", "GUIDE-bn.md")
+
+
+def update(here=HERE, source=RELEASE):
+    """Takes the newer program from the releases of LimeAI, when there is one. True when it did."""
+    if os.environ.get("LIME_PC_NO_UPDATE") or (here / ".git").exists() or (here.parent / ".git").exists():
+        return False
+    try:
+        with urllib.request.urlopen(source, timeout=30) as answer:
+            packed = zipfile.ZipFile(io.BytesIO(answer.read(5_000_000)))
+        program = packed.read("lime_pc.py")
+        newer = int(re.search(rb"^VERSION = (\d+)", program, re.M).group(1))
+        if newer <= VERSION:
+            return False
+        compile(program, "lime_pc.py", "exec")
+        for name in UPDATED_FILES:
+            if name in packed.namelist():
+                part = here / (name + ".part")
+                part.write_bytes(packed.read(name))
+                os.replace(part, here / name)
+        print(f"LimeAI PC is now version {newer}.", flush=True)
+        return True
+    except Exception as e:  # No internet must not keep the program from starting.
+        print(f"No update this time ({type(e).__name__}).", flush=True)
+        return False
 
 
 # ------------------------------------------------------------------ start
@@ -959,11 +1031,23 @@ def serve():
         sys.exit("LimeAI PC is already running, or another program uses its port.")
     show_start()
     keep_awake()
+    server.again = False
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    server.server_close()
+    return server.again
+
+
+def main():
+    """Updates, then serves. The new program runs as a child, in the same window."""
+    updated = update()
+    if not updated:
+        updated = serve()
+    if updated:
+        sys.exit(subprocess.call([sys.executable, str(HERE / "lime_pc.py")]))
 
 
 if __name__ == "__main__":
-    serve()
+    main()

@@ -55,7 +55,7 @@ The AIs of a team also help each other:
 
 ## Recap videos with your PC
 
-Your own Windows computer can do the heavy video work. Send a video link in a Team chat and ask for a recap: Gemini looks for the best moments, Claude writes a Hindi script, you check it, and the PC cuts a vertical video with captions, voice and music. It comes back to the chat and is saved on your phone.
+Your own Windows computer can do the heavy video work. Send a video link in a Team chat and ask for a recap: Gemini looks for the best moments, Claude decides on up to 7 parts and writes their Hindi scripts, and the PC cuts a vertical video for each, with a quick Hindi voice, English captions and music. The parts arrive one by one and are saved on your phone.
 
 1. On the PC, download [LimeAI-PC.zip](https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip), unpack it and run `Setup.bat`.
 2. In the app, open Settings, then My PC, and type the address and code that the PC window shows.

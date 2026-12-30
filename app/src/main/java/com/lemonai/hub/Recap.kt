@@ -1,11 +1,15 @@
 package com.lemonai.hub
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.File
 import java.util.Locale
 
-/** A recap of a drama or film: what starts it, what the AIs are asked, and the plan that the PC cuts by. */
+/** A recap of a drama or film: what starts it, what the AIs are asked, and what the PC cuts by. */
 object Recap {
+
+    const val MAX_PARTS = 7
 
     private val link = Regex(
         "https?://(?:[\\w-]+\\.)*(?:youtube\\.com|youtu\\.be|facebook\\.com|fb\\.watch|tiktok\\.com|dailymotion\\.com|vimeo\\.com|drive\\.google\\.com)/[^\\s<>\"']+" +
@@ -18,6 +22,9 @@ object Recap {
 
     private val subject = Regex(nfc("clip|recap|drama|movie|film|voice\\s*-?\\s*over|ক্লিপ|রিক্যাপ|ড্রামা|মুভি|সিনেমা|ভয়েস"), RegexOption.IGNORE_CASE)
     private val making = Regex(nfc("\\b(?:make|cut|edit|create|bana\\w*|banay\\w*|koro|kore)\\b|বানা|বানিয়|কাট|কেটে|এডিট|তৈরি|দাও|করো|clip|ক্লিপ|recap|রিক্যাপ|voice\\s*-?\\s*over|ভয়েস"), RegexOption.IGNORE_CASE)
+    private val goOn = Regex(nfc("\\bcontinue\\b|\\bgo on\\b|\\bnext part\\b|\\bremaining\\b|\\bbaki\\b|\\bchaliye\\b|কন্টিনিউ|বাকি|পরের পার্ট|চালিয়ে|চালাও"), RegexOption.IGNORE_CASE)
+    private val again = Regex(nfc("\\bagain\\b|\\bredo\\b|\\bremake\\b|\\babar\\b|আবার|নতুন করে|ঠিক করো|বদলা"), RegexOption.IGNORE_CASE)
+    private val partNumber = Regex(nfc("(?:\\bpart|পার্ট)\\s*[-#]?\\s*([0-9০-৯]+)|([0-9০-৯]+)\\s*(?:নম্বর|নাম্বার|no\\.?|number)\\s*(?:part|পার্ট)"), RegexOption.IGNORE_CASE)
 
     fun linkIn(text: String): String? = link.find(text)?.value?.trimEnd('.', ',', ')', ']', '।')
 
@@ -27,12 +34,17 @@ object Recap {
         return subject.containsMatchIn(words) && making.containsMatchIn(words)
     }
 
-    private val aboutPlan = Regex(nfc("\\b(?:plan|part|line|script|story|hindi|voice|start|end|shorter|longer)\\b|প্ল্যান|পার্ট|লাইন|স্ক্রিপ্ট|গল্প|ভয়েস|শুরু|শেষ|ছোট|বড়"), RegexOption.IGNORE_CASE)
+    /** Whether the parts that are still missing are wanted. */
+    fun goesOn(text: String) = text.length <= 80 && goOn.containsMatchIn(nfc(text))
 
-    fun changes(text: String) = aboutPlan.containsMatchIn(nfc(text))
-
-    /** Marks the message with the plan, so that "yes" later finds it. */
-    const val MARK = "\"pcJob\""
+    /** The number of the part that is to be made once more, or null. */
+    fun redo(text: String): Int? {
+        val words = nfc(text)
+        if (!again.containsMatchIn(words)) return null
+        val found = partNumber.find(words) ?: return null
+        val digits = found.groupValues[1].ifEmpty { found.groupValues[2] }
+        return digits.map { Character.digit(it, 10) }.joinToString("").toIntOrNull()
+    }
 
     fun time(seconds: Double): String {
         val s = seconds.toInt()
@@ -40,36 +52,69 @@ object Recap {
     }
 
     fun look(part: Int, parts: Int, start: Double, end: Double, sound: Boolean, subtitles: String) = buildString {
-        append("We make a short recap video from a longer drama. The attached pictures are frames of part $part of $parts, ")
+        append("We make short recap videos from a longer drama. The attached pictures are frames of part $part of $parts, ")
         append("from ${start.toInt()} to ${end.toInt()} seconds of the video. The time on each picture is hours:minutes:seconds of the video. ")
         if (sound) append("The sound file is the same part, and its second 0 is second ${start.toInt()} of the video. ")
-        append("Look and listen closely, and list the strongest moments of this part, at most 10, one line each:\n")
+        append("Look and listen closely, and list the strongest moments of this part, at most 12, one line each:\n")
         append("start-end in seconds of the video | who, what happens and what is said | how much it grips, 1 to 10\n")
-        append("Then two sentences about the story in this part. Write only what is really there. Nothing else.")
-        if (subtitles.isNotBlank()) append("\n\nThe subtitles of this part:\n").append(subtitles.take(3000))
+        append("Then two sentences about the story in this part. Write only what is really there.\n")
+        append("The last line is BURNED_SUBTITLES: yes, when English subtitles are part of the pictures themselves, and otherwise BURNED_SUBTITLES: no.")
+        if (subtitles.isNotBlank()) append("\n\nThe subtitle file of this part:\n").append(subtitles.take(3000))
     }
 
-    fun plan(wish: String, seconds: Double, moments: List<String>) = buildString {
-        append("You are the writer and editor of a Hindi recap of a drama, for vertical videos on Facebook Reels and YouTube Shorts.\n")
-        append("The video is ${seconds.toInt()} seconds long. The user wrote: \"").append(wish.take(500)).append("\"\n")
-        append("Make as many videos (\"parts\") as the user asks for, and otherwise one for every 15 minutes of the source, at most 3. ")
-        append(if (seconds >= 420) "Each is 150 to 180 seconds long: about 350 to 420 Hindi words." else "Each is shorter than half of the source.")
-        append("\nRules:\n- The narration is Hindi in Devanagari, spoken like a gripping storyteller. A line is one or two short sentences.\n")
-        append("- The first line is the most gripping moment of the story, so that nobody scrolls on.\n")
-        append("- Something new happens every 20 seconds. Each part ends open, at a question, so that people look for the next one.\n")
-        append("- \"from\" and \"to\" are the seconds of the source that are shown while the line is spoken, and they fit what the line says.\n")
-        append("- Tell only what really happens. \"mood\" is tense, sad, happy, romantic or action.\n")
-        append("Answer with a short summary of the story and the parts in the language of the user, then one json code block, exactly like this:\n")
-        append("```json\n{\"title\":\"...\",\"parts\":[{\"title\":\"Part 1\",\"mood\":\"tense\",\"lines\":[{\"say\":\"...\",\"from\":12,\"to\":18}]}]}\n```\n")
-        append("\nThe moments of the source:\n")
+    /** Whether the video shows English subtitles of its own, going by what was seen in its parts. */
+    fun burned(replies: List<String>): Boolean {
+        val yes = Regex("BURNED_SUBTITLES\\W*yes", RegexOption.IGNORE_CASE)
+        return replies.isNotEmpty() && replies.count { yes.containsMatchIn(it) } * 2 >= replies.size
+    }
+
+    /** So many parts a source of this length can fill. */
+    fun maxParts(seconds: Double) = (seconds / 360).toInt().coerceIn(1, MAX_PARTS)
+
+    fun outline(wish: String, seconds: Double, moments: List<String>) = buildString {
+        append("You are the editor of Hindi recap videos of a drama, for Facebook Reels and YouTube Shorts.\n")
+        append("The source is ${seconds.toInt()} seconds long. The user wrote: \"").append(wish.take(500)).append("\"\n")
+        append("Decide yourself how many videos (\"parts\") it is worth, from 1 to ${maxParts(seconds)}: only as many as are really gripping. ")
+        append("Do not ask. The parts follow the story in order, do not overlap, and each ends at an open question, except the last one. ")
+        append("Each part later becomes a video of about 3 minutes.\n")
+        append("Answer with one json code block and nothing else, exactly like this, with titles in English and from and to in seconds of the source:\n")
+        append("```json\n{\"parts\":[{\"title\":\"...\",\"mood\":\"tense\",\"from\":0,\"to\":480,\"story\":\"what happens in this part\"}]}\n```\n")
+        append("\"mood\" is tense, sad, happy, romantic or action.\n\nThe moments of the source:\n")
         val room = 5200 / maxOf(1, moments.size)
         moments.forEach { append(it.trim().take(room)).append('\n') }
     }
 
-    fun change(wish: String, plan: String) =
-        "The user wants the plan of the recap changed: \"${wish.take(800)}\"\nSend the whole plan again, a short summary and then one json code block, in the same form as before.\n\nThe plan so far:\n${plan.take(6000)}"
+    /** The moments of the source that lie in this stretch of it. */
+    fun momentsFor(moments: List<String>, from: Double, to: Double): String {
+        val line = Regex("^\\W*(\\d+)(?:\\.\\d+)?\\s*(?:s|sec)?\\s*[-–]")
+        val inside = moments.flatMap { it.lines() }.filter { l -> line.find(l)?.groupValues?.get(1)?.toDouble()?.let { it >= from - 20 && it <= to + 20 } == true }
+        return (if (inside.isEmpty()) moments.joinToString("\n") else inside.joinToString("\n")).take(4500)
+    }
 
-    fun repair(problem: String) = "The computer could not use the plan: $problem\nSend the whole json code block again, corrected."
+    fun script(wish: String, parts: JSONArray, number: Int, moments: List<String>, seconds: Double): String {
+        val part = parts.getJSONObject(number - 1)
+        val from = part.optDouble("from", 0.0)
+        val to = part.optDouble("to", seconds)
+        val last = number == parts.length()
+        // The narrator talks 1.6 times faster than speech is usually made, so more words fit.
+        val words = if (to - from >= 360) 650 else ((to - from) * 0.45 * 1.6 * 2.3).toInt().coerceIn(60, 650)
+        return buildString {
+            append("Write the narration of part $number of ${parts.length()} of the recap: \"${part.optString("title")}\".\n")
+            append("Its story: ${part.optString("story").take(600)}\n")
+            append("It uses the source from second ${from.toInt()} to second ${to.toInt()}. The user wrote: \"").append(wish.take(500)).append("\"\n")
+            append("Rules:\n- About $words Hindi words in all, in lines of one short sentence each.\n")
+            append("- \"say\" is Hindi in Devanagari, spoken like a gripping storyteller. \"sub\" is the same sentence in short, simple English.\n")
+            append("- The first line is the most gripping moment, so that nobody scrolls on. Something new happens every few lines.\n")
+            append(if (last) "- It is the last part: end with how it turns out, and leave one thought behind.\n" else "- End at an open question, so that people look for the next part.\n")
+            append("- \"from\" and \"to\" are the seconds of the source that are shown while the line is spoken. They fit what the line says.\n")
+            append("- Tell only what really happens.\n")
+            append("Answer with one json code block and nothing else, exactly like this:\n")
+            append("```json\n{\"parts\":[{\"title\":\"English title\",\"mood\":\"tense\",\"lines\":[{\"say\":\"...\",\"sub\":\"...\",\"from\":12,\"to\":18}]}]}\n```\n")
+            append("\nThe moments of the source:\n").append(momentsFor(moments, from, to))
+        }
+    }
+
+    fun repair(problem: String) = "The computer could not use the answer: $problem\nSend the whole json code block again, corrected."
 
     /** The lines of an SRT file that lie in this stretch of the video, each with its second. */
     fun subtitles(srt: String, start: Double, end: Double): String {
@@ -90,36 +135,65 @@ object Recap {
         }
     }
 
-    /** The plan in an answer, or null. Sites wrap code in their own ways, so the braces count. */
-    fun planIn(answer: String): JSONObject? {
+    /** The first json in an answer that has a list of parts which all pass [good]. Sites wrap code in their own ways, so the braces count. */
+    private fun partsIn(answer: String, good: (JSONObject) -> Boolean): JSONObject? {
         val end = answer.lastIndexOf('}')
         var at = answer.indexOf('{')
         while (at in 0 until end) {
             try {
                 val o = org.json.JSONTokener(answer.substring(at, end + 1)).nextValue() as? JSONObject
                 val parts = o?.optJSONArray("parts")
-                if (parts != null && parts.length() > 0 && (0 until parts.length()).all { (parts.optJSONObject(it)?.optJSONArray("lines")?.length() ?: 0) > 0 }) return o
+                if (parts != null && parts.length() > 0 && (0 until parts.length()).all { i -> parts.optJSONObject(i)?.let(good) == true }) return o
             } catch (_: JSONException) {
-                // A brace in the words before the plan.
+                // A brace in the words before the json.
             }
             at = answer.indexOf('{', at + 1)
         }
         return null
     }
 
-    /** What the user reads: the words of the AI, and every line of the narration with its time. */
-    fun message(job: String, answer: String, plan: JSONObject): String {
-        val words = answer.substringBefore("```").substringBefore("{\"").trim().take(1500)
-        val parts = plan.getJSONArray("parts")
-        val script = (0 until parts.length()).joinToString("\n\n") { i ->
-            val part = parts.getJSONObject(i)
-            val lines = part.getJSONArray("lines")
-            "**${part.optString("title", "Part ${i + 1}")}**\n" + (0 until lines.length()).joinToString("\n") { n ->
-                val line = lines.getJSONObject(n)
-                "${n + 1}. ${line.optString("say")} _(${line.opt("from")}s)_"
-            }
+    fun outlineIn(answer: String): JSONArray? = partsIn(answer) { it.has("from") && it.has("to") }?.getJSONArray("parts")?.let { all ->
+        JSONArray((0 until minOf(all.length(), MAX_PARTS)).map { all.getJSONObject(it) })
+    }
+
+    fun planIn(answer: String): JSONObject? = partsIn(answer) { (it.optJSONArray("lines")?.length() ?: 0) > 0 }
+
+    /** What is kept of a recap, so that its parts can be made one after the other, also later. */
+    class Saved(private val file: File, val data: JSONObject) {
+        val job: String get() = data.getString("job")
+        val parts: JSONArray get() = data.getJSONArray("parts")
+        val wish: String get() = data.optString("wish")
+        val seconds: Double get() = data.optDouble("seconds")
+        val captions: Boolean get() = data.optBoolean("captions", true)
+        val moments: List<String> get() = data.getJSONArray("moments").let { m -> (0 until m.length()).map { m.getString(it) } }
+
+        private val done: Set<Int> get() = data.optJSONArray("done")?.let { d -> (0 until d.length()).map { d.getInt(it) }.toSet() }.orEmpty()
+
+        val missing: List<Int> get() = (1..parts.length()).filter { it !in done }
+
+        fun made(number: Int) {
+            data.put("done", JSONArray((done + number).sorted()))
+            save()
         }
-        val kept = JSONObject(plan.toString()).put("pcJob", job)
-        return (if (words.isEmpty()) "" else "$words\n\n") + script + "\n\n```json\n$kept\n```"
+
+        fun save() {
+            file.parentFile?.mkdirs()
+            file.writeText(data.toString())
+        }
+
+        companion object {
+            private fun at(filesDir: File, chat: String) = File(File(filesDir, "recaps"), "$chat.json")
+
+            fun forget(filesDir: File, chat: String) {
+                at(filesDir, chat).delete()
+            }
+
+            fun of(filesDir: File, chat: String): Saved? =
+                runCatching { at(filesDir, chat).takeIf { it.exists() }?.let { Saved(it, JSONObject(it.readText())) } }.getOrNull()
+
+            fun create(filesDir: File, chat: String, job: String, wish: String, seconds: Double, captions: Boolean, parts: JSONArray, moments: List<String>) =
+                Saved(at(filesDir, chat), JSONObject().put("job", job).put("wish", wish).put("seconds", seconds).put("captions", captions)
+                    .put("parts", parts).put("moments", JSONArray(moments))).also { it.save() }
+        }
     }
 }

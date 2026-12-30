@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "New: your Windows PC can cut recap videos for you. Download LimeAI-PC.zip on the PC, run Setup.bat, and connect it in Settings, My PC. Then send a video link in a Team chat and ask for a recap: Gemini looks for the best moments, Claude writes a Hindi script, you say yes, and the PC cuts a vertical video with captions, voice (with a free Gemini API key) and your music."
+          body: "Recap videos: up to 7 parts from a long video, sent one by one, with no extra question. The voice is 1.6 times faster, the captions are English and are left out when the video already has them. The program on your PC updates itself from now on (one manual copy is needed this time). Updating LimeAI takes one tap."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip

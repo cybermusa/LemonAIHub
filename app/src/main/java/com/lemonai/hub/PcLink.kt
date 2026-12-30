@@ -160,6 +160,8 @@ class PcLink(context: Context) {
 
     companion object {
         const val PREFS = "limeai_pc"
+        /** The version of the program on the PC that this app needs. */
+        const val NEEDED = 2
         private const val PORT = 8765
     }
 }
