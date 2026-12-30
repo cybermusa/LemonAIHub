@@ -31,11 +31,11 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = 7
+VERSION = 8
 # Where newer versions of this program come from.
 RELEASE = "https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip"
 SPEED = 1.2          # the narrator talks this much faster than the voice was made, unless the app says else
-GROUP = 20           # lines that one voice request speaks
+GROUP = 150          # lines that one voice request speaks: a whole part, since the free use counts requests
 SHORTEST, LONGEST = 115, 178   # seconds that a video with a narrator lasts
 SLOWEST = 1.0        # the voice is never slowed below the way it was made
 BREATH = 0.6         # the longest pause added after a line of a video that is too short
@@ -299,7 +299,7 @@ def gemini(path, key, body=None):
         data=None if body is None else json.dumps(body).encode(),
         headers={"x-goog-api-key": key, "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=180) as answer:
+    with urllib.request.urlopen(request, timeout=600) as answer:
         return json.load(answer)
 
 
@@ -450,19 +450,25 @@ def voices(job, part, number, say, pace=None):
         use_parts(spoken, whole)
     elif spoken and key:
         models, voice = None, config().get("voice_name") or "Charon"
-        # Several lines in one request: the free use of Gemini counts requests.
-        count = -(-len(spoken) // GROUP)
-        size = -(-len(spoken) // count)
-        for g in range(count):
-            group = spoken[g * size:(g + 1) * size]
+        # A whole part in one request: the free use of Gemini counts requests.
+        waiting = [spoken[i:i + GROUP] for i in range(0, len(spoken), GROUP)]
+        g = 0
+        while waiting:
+            group = waiting.pop(0)
             text = "\n\n".join(lines[i]["say"] for i in group)
-            say(f"Voice {g + 1} of {count}")
-            target = job.folder / "voice" / f"g{number}_{g + 1}.wav"
+            g += 1
+            say("Voice" if g == 1 and not waiting else f"Voice {g} of {g + len(waiting)}")
+            target = job.folder / "voice" / f"g{number}_{g}.wav"
             stamp = target.with_suffix(".txt")
             if not target.exists() or read_json(stamp, "") != text:
                 models = models or speech_models(key)
                 speak(text, target, key, models, voice, job)
                 write_json(stamp, text)
+            # Nobody talks this fast: the voice stopped before the end. Two halves are each short enough.
+            if len(group) > 10 and probe(target)["duration"] < len(text) / 30:
+                half = len(group) // 2
+                waiting[:0] = [group[:half], group[half:]]
+                continue
             use_parts(group, target)
     return done
 

@@ -165,7 +165,7 @@ class PcLink(context: Context) {
     companion object {
         const val PREFS = "limeai_pc"
         /** The version of the program on the PC that this app needs. */
-        const val NEEDED = 7
+        const val NEEDED = 8
         /** How much faster than normal the narrator talks. */
         val SPEEDS = listOf(1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6)
         private const val PORT = 8765
