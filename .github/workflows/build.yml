@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "New Publish mode (in place of Compare): every video has an ID, and writing it posts or schedules the video on your Facebook page with a caption and hashtags."
+          body: "Publishing: the caption is written into Facebook without breaking its text box, in English; posting now works behind the chat, and older videos get their ID too."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip

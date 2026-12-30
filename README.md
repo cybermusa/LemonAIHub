@@ -68,7 +68,7 @@ The full guide is in [pc/GUIDE-bn.md](pc/GUIDE-bn.md) (Bangla) and [pc/README.md
 2. Tap the name at the top and choose **Publish**. Your videos are listed with their IDs.
 3. Write what to do, for example `482915 post` or `482915 schedule tomorrow 8pm` (Bangla works too).
 
-The app writes a caption and hashtags, fills in Meta Business Suite on the screen and tells you the name of the page. When it cannot go on, it puts a picture of the page in the chat and waits for your word. Facebook does not permit programs to click through its site, and it may limit or close a page for that. Use it at your own risk.
+The app writes an English caption and hashtags, fills in Meta Business Suite behind the chat and tells you the name of the page. When it cannot go on, it puts a picture of the page in the chat and waits for your word. Facebook does not permit programs to click through its site, and it may limit or close a page for that. Use it at your own risk.
 
 ## A look inside
 

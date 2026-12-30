@@ -256,10 +256,15 @@ object Publish {
 
     fun said(at: LocalDateTime): String = at.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy, h:mm a", Locale.US))
 
+    /** Whether the words are in Latin letters. Captions are English, never Hindi or Bangla. */
+    fun english(text: String) = text.codePoints().noneMatch { c ->
+        c > 0x24F && Character.UnicodeScript.of(c).let { it != Character.UnicodeScript.COMMON && it != Character.UnicodeScript.INHERITED && it != Character.UnicodeScript.LATIN }
+    }
+
     fun captionAsk(title: String, story: String) = "Write the text of a Facebook post for a short video with a Hindi voice and English subtitles.\n" +
         "Its title: ${title.take(120)}\n" + (if (story.isNotBlank()) "About it:\n${story.take(1500)}\n" else "") +
-        "Write a caption in Hindi (Devanagari) of one or two short lines that makes people watch and does not give the ending away, " +
-        "and 5 to 8 hashtags that people search for.\n" +
+        "Write a caption in English of one or two short lines that makes people watch and does not give the ending away, " +
+        "and 5 to 8 English hashtags that people search for. No Hindi and no Bangla in either.\n" +
         "Answer with one json code block and nothing else, exactly like this:\n```json\n{\"caption\":\"...\",\"tags\":[\"#...\",\"#...\"]}\n```"
 
     /** The first json in an answer that has [key]. */
@@ -285,14 +290,14 @@ object Publish {
     /** Hashtags written one after the other, from a list or a line of words. */
     fun tags(value: Any?): String {
         val each = if (value is JSONArray) (0 until value.length()).map { value.optString(it) } else (value as? String).orEmpty().split(Regex("[\\s,]+"))
-        return each.map { it.trim().trimStart('#').replace(Regex("\\s+"), "") }.filter { it.isNotEmpty() }.distinct().take(10).joinToString(" ") { "#$it" }
+        return each.map { it.trim().trimStart('#').replace(Regex("\\s+"), "") }.filter { it.isNotEmpty() && english(it) }.distinct().take(10).joinToString(" ") { "#$it" }
     }
 
     /** The caption and the hashtags in an answer. */
     fun captionIn(answer: String): Pair<String, String>? {
         val o = jsonWith(answer, "caption") ?: return null
         val caption = o.optString("caption").trim()
-        return if (caption.isEmpty() || caption == "...") null else caption.take(600) to tags(o.opt("tags"))
+        return if (caption.isEmpty() || caption == "..." || !english(caption)) null else caption.take(600) to tags(o.opt("tags"))
     }
 
     /** What an AI is asked when the user says what to do on the page. */

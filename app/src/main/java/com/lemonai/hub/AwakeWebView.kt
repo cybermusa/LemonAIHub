@@ -18,6 +18,12 @@ class AwakeWebView(context: Context) : WebView(context) {
     private var awake = false
     private var window = View.VISIBLE
 
+    /** For a page that nobody types into: no keyboard opens for it. */
+    var noKeyboard = false
+
+    override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? =
+        if (noKeyboard) null else super.onCreateInputConnection(outAttrs)
+
     private var touchedAt = -TOUCH_LASTS
     /** A person has just used the page. Making a file can take a moment after the tap. */
     val wasTouched get() = SystemClock.elapsedRealtime() - touchedAt < TOUCH_LASTS

@@ -120,7 +120,7 @@ object Recap {
             append(if (last) "- It is the last part: end with how it turns out, and leave one thought behind.\n" else "- End at an open question, so that people look for the next part.\n")
             append("- \"from\" and \"to\" are the seconds of the source that are shown while the line is spoken. They fit what the line says.\n")
             append("- Tell only what really happens.\n")
-            append("- \"caption\" is a Facebook caption in Hindi of one or two short lines that does not give the ending away, and \"tags\" are 5 to 8 hashtags that people search for.\n")
+            append("- \"caption\" is a Facebook caption in English, never in Hindi, of one or two short lines that does not give the ending away, and \"tags\" are 5 to 8 English hashtags that people search for.\n")
             append("Answer with one json code block and nothing else, exactly like this:\n")
             append("```json\n{\"parts\":[{\"title\":\"English title\",\"mood\":\"tense\",\"caption\":\"...\",\"tags\":[\"#...\"],\"lines\":[{\"say\":\"...\",\"sub\":\"...\",\"from\":12,\"to\":18}]}]}\n```\n")
         }, momentsFor(moments, from, to))

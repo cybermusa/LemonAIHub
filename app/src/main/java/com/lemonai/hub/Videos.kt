@@ -173,6 +173,26 @@ object Videos {
     }
     private val inText = Regex("\\(vid:([0-9a-f]{40})")
 
+    /** The copy that [saveToGallery] made of this video, if the phone still has it. */
+    fun inGallery(context: Context, id: String): android.net.Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !name.matches(id)) return null
+        return try {
+            context.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media._ID),
+                "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?", arrayOf("LimeAI-${id.take(8)}%"), null
+            )?.use { if (it.moveToFirst()) android.content.ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, it.getLong(0)) else null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Takes the video back into the app from the gallery. */
+    fun fromGallery(context: Context, id: String): File? = try {
+        inGallery(context, id)?.let { uri -> context.contentResolver.openInputStream(uri)?.use { save(context, id, it) } }
+    } catch (_: Exception) {
+        null
+    }
+
     /** The text to show when it is saved, or null when the phone does not let the app save by itself. */
     fun saveToGallery(context: Context, file: File): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null

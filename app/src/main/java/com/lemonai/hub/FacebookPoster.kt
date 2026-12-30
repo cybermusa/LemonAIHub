@@ -93,14 +93,15 @@ class FacebookPoster(private val page: Page) {
 
             if (!hasText(now, text)) {
                 page.note("Writing the caption")
-                page.run("write", text)
-                page.pause(1500)
+                write(text)
                 if (!hasText(state(), text)) {
                     tap("textbox", "I could not find the text box.")
-                    page.run("write", text)
-                    page.pause(1500)
+                    write(text)
                     if (!hasText(state(), text)) throw Stop("The caption could not be written.")
                 }
+                // Lists of hashtags that the page offers go away.
+                page.run("leave")
+                page.pause(500)
             }
 
             now = state()
@@ -143,6 +144,15 @@ class FacebookPoster(private val page: Page) {
         } catch (e: Stop) {
             if (pressed) Result.Unsure(name) else Result.Stopped(e.why)
         }
+    }
+
+    private suspend fun write(text: String) {
+        if (state().optString("text").isNotBlank()) {
+            page.run("mark", "textbox")
+            page.pause(700)
+        }
+        page.run("write", text)
+        page.pause(1500)
     }
 
     /** The beginning and the end are enough: the page draws emoji and hashtags in its own way. */

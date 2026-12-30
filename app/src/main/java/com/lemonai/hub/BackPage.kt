@@ -1,0 +1,110 @@
+package com.lemonai.hub
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+
+/**
+ * A page that works behind the chat. It has the size of the screen, so that it looks as it would in
+ * front, but nothing of it is seen, no keyboard opens for it, and only the app touches it.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+class BackPage(activity: Activity, private val holder: ViewGroup, url: String, userAgent: String, val tag: String) {
+
+    /** The file that the page gets when it asks for one. */
+    var file: Uri? = null
+    var given = false
+        private set
+    var web: AwakeWebView? = AwakeWebView(activity)
+        private set
+    val open get() = web != null
+
+    /** Fingers on the screen are not meant for this page. The app's own taps go to the page itself. */
+    private class Untouched(context: Context) : FrameLayout(context) {
+        override fun dispatchTouchEvent(ev: MotionEvent?) = false
+    }
+
+    private val box = Untouched(activity)
+
+    init {
+        val wv = web!!
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportMultipleWindows(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            userAgentString = userAgent
+        }
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(wv, true)
+        }
+        wv.noKeyboard = true
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+                request?.url?.scheme.orEmpty().lowercase() !in setOf("http", "https", "about", "blob", "data")
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                close()
+                return true
+            }
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
+                val give = file ?: return false
+                if (callback == null) return false
+                file = null
+                given = true
+                callback.onReceiveValue(arrayOf(give))
+                return true
+            }
+        }
+        // Not quite zero: a page that is not drawn at all stands still.
+        box.alpha = 0.01f
+        box.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        box.addView(wv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        holder.addView(box, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        wv.stayAwake(true)
+        wv.loadUrl(url)
+    }
+
+    /** A picture of what the page shows. */
+    fun shot(): Bitmap? {
+        val wv = web?.takeIf { it.width > 0 && it.height > 0 } ?: return null
+        return try {
+            Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { wv.draw(Canvas(it)) }
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+    fun close() {
+        val wv = web ?: return
+        web = null
+        box.removeView(wv)
+        holder.removeView(box)
+        wv.stayAwake(false)
+        wv.destroy()
+    }
+}

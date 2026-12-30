@@ -97,27 +97,36 @@
       const v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight };
       return { found: true, x: (r.left + r.width / 2 - v.offsetLeft) / v.width, y: (r.top + r.height / 2 - v.offsetTop) / v.height };
     },
-    // Puts words into the text of the post.
+    // Puts words into the text of the post, the way a paste does. The box of the page keeps its own copy of
+    // the text and breaks when its words are changed from outside, so it is only ever handed a paste.
     write: () => {
       const box = textbox();
       if (!box) return { ok: false };
       box.focus();
-      const has = () => norm(box.value !== undefined ? box.value : box.innerText).includes(norm(arg).slice(0, 15));
       if (box.value !== undefined) {
         const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value').set;
         set.call(box, arg);
         box.dispatchEvent(new Event('input', { bubbles: true }));
-      } else {
-        const sel = getSelection();
-        sel.selectAllChildren(box);
-        document.execCommand('insertText', false, arg);
-        if (!has()) {
-          const data = new DataTransfer();
-          data.setData('text/plain', arg);
-          box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-        }
+        return { ok: true };
       }
-      return { ok: has() };
+      // Text that is there already was marked a moment ago, so that the paste takes its place.
+      if (!norm(box.innerText)) {
+        const range = document.createRange();
+        range.selectNodeContents(box.querySelector('[data-text], br, p') || box);
+        range.collapse(true);
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      const data = new DataTransfer();
+      data.setData('text/plain', arg);
+      box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      return { ok: true };
+    },
+    // Lets go of the text box.
+    leave: () => {
+      if (document.activeElement) document.activeElement.blur();
+      return { ok: true };
     },
     // Puts a value into a field: [name, value].
     fill: () => {
@@ -125,6 +134,13 @@
       const el = named(name);
       if (!el) return { ok: false };
       el.focus();
+      if (el.isContentEditable) {
+        // Such a box keeps its own copy of the text: it only takes a paste.
+        const data = new DataTransfer();
+        data.setData('text/plain', value);
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        return { ok: true };
+      }
       if (el.select) el.select();
       document.execCommand('insertText', false, value);
       if (el.value !== undefined && el.value !== value) {
@@ -140,6 +156,7 @@
       if (!el) return { ok: false };
       el.focus();
       if (el.select) el.select();
+      else document.execCommand('selectAll');
       return { ok: true };
     },
     // What can be pressed or filled, for an AI that is asked to help and for finding faults.
