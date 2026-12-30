@@ -9,3 +9,4 @@ local.properties
 pc/data/
 pc/python/
 pc/tools/
+__pycache__/

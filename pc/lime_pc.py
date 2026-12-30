@@ -667,6 +667,8 @@ class Door:
             write_json(HOME / "config.json", settings)
             self.wrong = 0
             self.new_code()
+            # The window has to show the code that counts now, for the next phone or a second pairing.
+            show_start()
             return token
 
     def knows(self, header):
