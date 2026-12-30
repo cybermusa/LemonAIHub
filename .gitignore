@@ -4,3 +4,8 @@ local.properties
 .idea/
 *.iml
 .kotlin/
+
+# What LimeAI PC makes on the computer
+pc/data/
+pc/python/
+pc/tools/
