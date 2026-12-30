@@ -4346,6 +4346,15 @@ class MainActivity : AppCompatActivity() {
         webScreen = WebScreen(this, url, title, !shownInNightMode, USER_AGENT, webHost)
     }
 
+    /** Facebook as a computer shows it: only there can a page plan its videos ahead. */
+    private fun openFacebook() {
+        webScreen?.close()
+        chatAdapter.pauseVideo()
+        webScreen = WebScreen(this, FACEBOOK_PAGE, "Facebook page", !shownInNightMode, DESKTOP_AGENT, webHost)
+    }
+
+    private fun facebookSignedIn() = CookieManager.getInstance().getCookie("https://www.facebook.com").orEmpty().contains("c_user=")
+
     private val webHost = object : WebScreen.Host {
         override fun watch(web: AwakeWebView, wanted: () -> Boolean) = watchFiles(web, wanted)
 
@@ -4357,6 +4366,8 @@ class MainActivity : AppCompatActivity() {
 
         override fun closed() {
             webScreen = null
+            CookieManager.getInstance().flush()
+            renderSettings()
         }
     }
 
@@ -5249,6 +5260,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.rowVoice.setOnClickListener { chooseVoiceLanguage() }
         binding.rowPc.setOnClickListener { showPc() }
+        binding.rowFacebook.setOnClickListener { openFacebook() }
         binding.rowStorage.setOnClickListener { showStorage() }
         binding.rowTextSize.setOnClickListener { chooseTextSize() }
         binding.rowUrls.setOnClickListener { editUrls() }
@@ -5265,6 +5277,7 @@ class MainActivity : AppCompatActivity() {
         val connected = GitHubSyncManager.isConnected(this)
         binding.tvGitHub.text = if (connected) "Connected as ${GitHubSyncManager.getUsername(this)}" else "Not connected"
         binding.tvRepo.text = repoLabel()
+        binding.tvFacebook.text = if (facebookSignedIn()) "Signed in" else "Not signed in"
         binding.tvPc.text = PcLink(this).let { if (it.isPaired) "Paired with ${it.name.ifEmpty { "your PC" }}" else "Not connected" }
         val always = GitHubSyncManager.alwaysAllowed(this)
         binding.rowAlways.isVisible = always.isNotEmpty()
@@ -6128,6 +6141,9 @@ class MainActivity : AppCompatActivity() {
         const val MUSE_ASIDE = "#side"
         /** About half an hour. */
         const val MAX_TICKS = 4000
+        const val FACEBOOK_PAGE = "https://business.facebook.com/latest/home"
+        const val DESKTOP_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
         val NIGHT_MODES = listOf(
