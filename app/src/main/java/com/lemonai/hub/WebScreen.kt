@@ -27,9 +27,10 @@ import com.lemonai.hub.databinding.DialogWebBinding
 /**
  * A web page over the whole screen. The user is signed in here just as on the pages of the AIs, so
  * pages that an AI made for this user open too. Another browser would only ask for a login.
+ * The sites in [desktop] open as on a computer.
  */
 @SuppressLint("SetJavaScriptEnabled")
-class WebScreen(private val activity: Activity, url: String, private val title: String, light: Boolean, userAgent: String, private val host: Host) {
+class WebScreen(private val activity: Activity, url: String, private val title: String, light: Boolean, userAgent: String, private val host: Host, desktop: Set<String> = emptySet()) {
     interface Host {
         /** Lets the page hand files to the app while they are [wanted]. */
         fun watch(web: AwakeWebView, wanted: () -> Boolean)
@@ -65,6 +66,7 @@ class WebScreen(private val activity: Activity, url: String, private val title: 
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(wv, true)
         }
+        if (desktop.isNotEmpty()) DesktopMode.use(wv, activity, desktop)
         host.watch(wv) { web === wv && wv.wasTouched }
         wv.setDownloadListener { from, agent, disposition, type, _ -> host.download(wv, from, agent, disposition, type) }
         wv.webViewClient = object : WebViewClient() {

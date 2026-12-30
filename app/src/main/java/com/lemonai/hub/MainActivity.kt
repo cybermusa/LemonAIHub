@@ -4724,7 +4724,7 @@ class MainActivity : AppCompatActivity() {
     private fun openFacebook() {
         webScreen?.close()
         chatAdapter.pauseVideo()
-        webScreen = WebScreen(this, FACEBOOK_PAGE, "Facebook page", !shownInNightMode, DESKTOP_AGENT, webHost)
+        webScreen = WebScreen(this, FACEBOOK_PAGE, "Facebook page", !shownInNightMode, DESKTOP_AGENT, webHost, setOf("https://facebook.com", "https://*.facebook.com"))
     }
 
     private fun facebookSignedIn() = CookieManager.getInstance().getCookie("https://www.facebook.com").orEmpty().contains("c_user=")
