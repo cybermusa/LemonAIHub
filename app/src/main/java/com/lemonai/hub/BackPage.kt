@@ -50,8 +50,9 @@ class BackPage(activity: Activity, private val holder: ViewGroup, url: String, u
             allowContentAccess = false
             loadWithOverviewMode = true
             useWideViewPort = true
-            builtInZoomControls = true
-            displayZoomControls = false
+            // A page that zooms into the box it writes in is hard to press and to show.
+            setSupportZoom(false)
+            builtInZoomControls = false
             setSupportMultipleWindows(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = userAgent
@@ -93,7 +94,10 @@ class BackPage(activity: Activity, private val holder: ViewGroup, url: String, u
     fun shot(): Bitmap? {
         val wv = web?.takeIf { it.width > 0 && it.height > 0 } ?: return null
         return try {
-            Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { wv.draw(Canvas(it)) }
+            Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also {
+                // Without the shift, the picture shows the top of the page and not what is in view.
+                wv.draw(Canvas(it).apply { translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat()) })
+            }
         } catch (_: OutOfMemoryError) {
             null
         }

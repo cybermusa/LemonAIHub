@@ -4400,8 +4400,8 @@ class MainActivity : AppCompatActivity() {
     /** Whether the video can still be had: in the app, from its page, or from the phone's gallery. */
     private fun videoKept(id: String) = Videos.file(this, id) != null || Videos.hasLinks(this, id) || Videos.inGallery(this, id) != null
 
-    private suspend fun answerPublish(text: String): List<String> {
-        addAnswer(text, null, "Facebook", "Publish")
+    private suspend fun answerPublish(text: String, details: String = "Publish"): List<String> {
+        addAnswer(text, null, "Facebook", details)
         return listOf(text)
     }
 
@@ -4453,11 +4453,24 @@ class MainActivity : AppCompatActivity() {
     /** Asks an AI for the caption of a video that has none. */
     private suspend fun writeCaption(video: Posts.Video) {
         val engine = EngineConfigStore.IDX_GEMINI
-        beginLive(engine)
-        setStepNote("Writing the caption")
-        val found = sendAndWaitForReply(engine, Publish.captionAsk(video.title, video.story))?.let(Publish::captionIn)
+        // A recap keeps the story of each part.
+        val part = Regex("^Part (\\d+) of \\d+").find(video.title)?.groupValues?.get(1)?.toIntOrNull()
+        val told = part?.let { n ->
+            sessions.firstOrNull { chat -> chat.messages.any { "(vid:${video.video}" in it.text } }
+                ?.let { Recap.Saved.of(filesDir, it.id) }?.parts?.optJSONObject(n - 1)?.optString("story")
+        }
+        val ask = Publish.captionAsk(video.title, told?.ifBlank { null } ?: Publish.story(video.story))
+        var found: Pair<String, String>? = null
+        for (again in 0..1) {
+            beginLive(engine)
+            setStepNote("Writing the caption")
+            val reply = sendAndWaitForReply(engine, if (again == 0) ask else "Send only the json code block, in English.") ?: break
+            found = Publish.captionIn(reply)
+            if (found != null) break
+        }
         video.caption = found?.first ?: video.title.takeIf(Publish::english) ?: "Watch till the end."
-        video.tags = found?.second.orEmpty()
+        video.tags = found?.second?.ifBlank { null } ?: Publish.PLAIN_TAGS
+        // A plain one is not kept: the next post asks again.
         if (found != null) Posts.save(filesDir, video)
     }
 
@@ -4527,9 +4540,10 @@ class MainActivity : AppCompatActivity() {
     private suspend fun stuck(order: Publish.Order, screen: BackPage, why: String): List<String> {
         if (!screen.open) return answerPublish("$why\n\nSend the ID again to start over.")
         val things = facebookPage(screen, facebookScript()).run("list")?.optJSONArray("things") ?: org.json.JSONArray()
+        val about = facebookPage(screen, facebookScript()).run("about")?.optString("text").orEmpty()
         val picture = picture(screen)
         waiting[thisChat.id] = Waiting.Stuck(order, things)
-        return answerPublish("$why$picture\n\nTell me what to do on this page, or write \"continue\" or \"cancel\".")
+        return answerPublish("$why$picture\n\nTell me what to do on this page, or write \"continue\" or \"cancel\".", about.ifBlank { "Publish" })
     }
 
     /** One step on the page as the user says it. */

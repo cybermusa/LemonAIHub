@@ -293,9 +293,19 @@ object Publish {
         return each.map { it.trim().trimStart('#').replace(Regex("\\s+"), "") }.filter { it.isNotEmpty() && english(it) }.distinct().take(10).joinToString(" ") { "#$it" }
     }
 
+    /** What a video is about, without the marks of the chat around it. */
+    fun story(text: String) = text.lines().filterNot { it.startsWith("!") || it.startsWith("ID **") || it.startsWith("Saved ") || it.startsWith("Tap the video") }
+        .joinToString("\n").replace("*", "").trim().take(1500)
+
+    /** For when no AI gives a caption. */
+    const val PLAIN_TAGS = "#Drama #DramaRecap #Recap #ShortVideo #MustWatch"
+
     /** The caption and the hashtags in an answer. */
     fun captionIn(answer: String): Pair<String, String>? {
-        val o = jsonWith(answer, "caption") ?: return null
+        // Not every answer keeps to the json that was asked for.
+        val o = jsonWith(answer, "caption") ?: Regex("(?i)\\bcaption\\b[\"”'*]*\\s*[:：]\\s*[\"“*]*([^\"”\\n]{3,})").find(answer)?.let { found ->
+            JSONObject().put("caption", found.groupValues[1].trim().trimEnd('*', ',')).put("tags", JSONArray(Regex("#[\\p{L}\\p{N}_]+").findAll(answer.substring(found.range.last)).map { it.value }.toList()))
+        } ?: return null
         val caption = o.optString("caption").trim()
         return if (caption.isEmpty() || caption == "..." || !english(caption)) null else caption.take(600) to tags(o.opt("tags"))
     }

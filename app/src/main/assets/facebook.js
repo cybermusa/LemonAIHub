@@ -59,6 +59,7 @@
     if (name === 'textbox') return textbox();
     if (name === 'toggle') return toggle();
     if (name === 'date') return dateBox();
+    if (name === 'calendar') return window.__limeDay;
     if (name === 'time') return all('input').find(el => /^\d{1,2}:\d{2}\s*([AP]M)?$/i.test(norm(el.value)));
     if (name === 'hours' || name === 'minutes' || name === 'meridiem') return parts()[name];
     if (name === 'send') return sender();
@@ -122,6 +123,50 @@
       data.setData('text/plain', arg);
       box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
       return { ok: true };
+    },
+    // What to press next in an open calendar to reach a day (year-month-day): the day, or an arrow to its month.
+    calendar: () => {
+      window.__limeDay = null;
+      const [y, m, d] = arg.split('-').map(Number);
+      const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+      const off = el => el.disabled || el.getAttribute('aria-disabled') === 'true';
+      const cells = 'td,[role=gridcell],[role=button],button';
+      // A day that says its whole date.
+      const month = months[m - 1];
+      const whole = new RegExp('(\\b' + month + ' ' + d + '(st|nd|rd|th)?,? ' + y + ')|(\\b' + d + ' ' + month + ',? ' + y + ')', 'i');
+      let found = all(cells).find(el => !off(el) && whole.test(norm(el.getAttribute('aria-label'))));
+      if (found) { window.__limeDay = found; return { at: 'day' }; }
+      // Or a calendar with the name of its month over the days.
+      const title = new RegExp('^(' + months.join('|') + ') (\\d{4})$');
+      const head = all('div,span,h2,h3,h4').find(el => el.children.length === 0 && title.test(norm(el.textContent)));
+      if (!head) return { at: 'none' };
+      let box = head;
+      const days = () => [...box.querySelectorAll('*')].filter(el => el.children.length === 0 && /^\d{1,2}$/.test(norm(el.textContent)) && seen(el));
+      while (box.parentElement && days().length < 28) box = box.parentElement;
+      if (days().length < 28) return { at: 'none' };
+      const [, name, year] = title.exec(norm(head.textContent));
+      const away = (y - Number(year)) * 12 + (m - 1 - months.indexOf(name));
+      if (away !== 0) {
+        const arrows = [...box.querySelectorAll('button,[role=button]')].filter(el => seen(el) && !off(el) && !/^\d{1,2}$/.test(norm(el.innerText)));
+        const named = arrows.find(el => (away > 0 ? /next|forward/i : /prev|back/i).test(labelOf(el)));
+        const bare = arrows.filter(el => !norm(el.innerText));
+        found = named || (away > 0 ? bare[bare.length - 1] : bare[0]);
+        if (!found) return { at: 'none' };
+        window.__limeDay = found;
+        return { at: away > 0 ? 'next' : 'previous' };
+      }
+      // Days of the months around may stand there too: low numbers come first for this month, high ones last.
+      const same = days().filter(el => Number(norm(el.textContent)) === d && !off(el.closest(cells) || el));
+      if (!same.length) return { at: 'none' };
+      window.__limeDay = d < 15 ? same[0] : same[same.length - 1];
+      return { at: 'day' };
+    },
+    // The fields of the page, in words, for when something did not work.
+    about: () => {
+      const line = el => [el.tagName.toLowerCase(), el.type, el.getAttribute('role'), el.getAttribute('aria-label'), el.value !== undefined ? 'value=' + el.value : norm(el.innerText).slice(0, 30), el.placeholder, el.readOnly ? 'readonly' : ''].filter(Boolean).join(' | ').slice(0, 120);
+      const fields = all('input,textarea,[role=spinbutton],[contenteditable=true]').map(line);
+      const popups = all('[role=dialog],[role=grid],[role=listbox]').slice(0, 3).map(el => el.getAttribute('role') + ': ' + norm(el.innerText).slice(0, 200));
+      return { text: ['Fields of the page:'].concat(fields.slice(0, 20), popups).join('\n') };
     },
     // Lets go of the text box.
     leave: () => {

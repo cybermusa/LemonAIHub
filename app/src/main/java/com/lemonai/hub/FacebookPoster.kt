@@ -163,21 +163,41 @@ class FacebookPoster(private val page: Page) {
         return shown.contains(wanted.take(30)) && shown.contains(wanted.takeLast(15))
     }
 
+    /** The calendar first, as a person does it, and then writing into the field. */
     private suspend fun setDate(date: LocalDate) {
         val before = state().optString("date")
+        suspend fun there() = dateOf(state().optString("date"), before) == date
         if (dateOf(before) == date) return
-        val written = date.format(DateTimeFormatter.ofPattern(patternOf(before), Locale.US))
-        for (way in 0..1) {
-            tap("date", "I could not find the date field.")
+
+        tap("date", "I could not find the date field.")
+        for (turn in 0..14) {
+            val at = page.run("calendar", date.toString())?.optString("at").orEmpty()
+            if (at !in setOf("day", "next", "previous") || !page.tap("calendar")) break
+            page.pause(900)
+            if (at == "day") break
+        }
+        page.run("leave")
+        page.pause(1000)
+        if (there()) return
+
+        for (pattern in listOf(patternOf(before), "M/d/yyyy").distinct()) for (way in 0..1) {
+            val written = date.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
+            if (!page.tap("date")) break
+            page.pause(800)
             if (way == 0) page.run("fill", org.json.JSONArray().put("date").put(written).toString())
             else {
                 page.run("mark", "date")
                 page.keys(written)
             }
-            page.keys("\t")
+            page.keys("\n")
+            page.pause(500)
+            page.run("leave")
             page.pause(1200)
-            if (dateOf(state().optString("date"), before) == date) return
+            if (there()) return
         }
+        // The picture that goes to the chat shows the field.
+        page.run("spot", "date")
+        page.pause(800)
         throw Stop("The date could not be set.")
     }
 
@@ -207,9 +227,13 @@ class FacebookPoster(private val page: Page) {
                 if (timeOf(state().optString("time")) == time) return
             }
         }
-        page.keys("\t")
+        page.run("leave")
         page.pause(1200)
-        if (timeOf(state().optString("time")) != time) throw Stop("The time could not be set.")
+        if (timeOf(state().optString("time")) != time) {
+            page.run("spot", "hours")
+            page.pause(800)
+            throw Stop("The time could not be set.")
+        }
     }
 
     private fun two(n: Int) = n.toString().padStart(2, '0')
