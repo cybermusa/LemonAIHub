@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "While a recap video is made, the screen stays on, so that the phone does not stop the work."
+          body: "Recaps of long videos choose better: the writer now reads all notes about the whole video, not only the start of each piece. The progress text of the PC is clearer."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip

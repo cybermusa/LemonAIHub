@@ -2489,8 +2489,6 @@ class MainActivity : AppCompatActivity() {
      */
     // ---- Recaps: the PC cuts the video, the AIs look, write and speak
 
-    private var recapsAtWork = 0
-
     /** What a message of a team chat does when it is about a recap, or null when it is not. */
     private fun recapTurn(prompt: String, files: List<StagedAttachment>): (suspend () -> List<String>?)? {
         val link = Recap.linkIn(prompt)
@@ -2515,8 +2513,6 @@ class MainActivity : AppCompatActivity() {
             addStatus("To cut videos, connect your PC first: Settings, then My PC.")
             return emptyList()
         }
-        // A recap takes long, and phones stop apps and their pages soon after the screen goes dark.
-        if (++recapsAtWork == 1) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         try {
             beginLive(EngineConfigStore.IDX_GEMINI)
             setStepNote("Asking your PC")
@@ -2528,8 +2524,6 @@ class MainActivity : AppCompatActivity() {
             addStatus("The connection to the PC broke: ${e.message}")
         } catch (_: org.json.JSONException) {
             addStatus("The PC sent something that this app does not understand. Is the program on the PC the newest one?")
-        } finally {
-            if (--recapsAtWork == 0) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         return null
     }
