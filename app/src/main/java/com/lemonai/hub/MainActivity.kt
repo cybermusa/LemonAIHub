@@ -2673,14 +2673,15 @@ class MainActivity : AppCompatActivity() {
             val script = askForRecap(Recap.script(wish, saved.parts, n, saved.moments, saved.seconds, pc.speed), "${about}Writing the script", Recap::planIn) ?: break
             val engine = script.second.engine
             var plan = script.first
-            val foreign = Recap.foreign(plan)
-            if (foreign > 0) {
+            val limits = Recap.limits(saved.seconds, pc.speed)
+            // Twice at most. A script that is still not quite right does not stop the video.
+            for (attempt in 1..2) {
+                val problem = Recap.complaint(plan, limits) ?: break
                 beginLive(engine)
-                setStepNote("${about}Asking for Hindi only")
-                // Once is enough. A name that stays in English letters does not stop the video.
-                val problem = "\"say\" of $foreign lines has English in it. All of \"say\" is Hindi in Devanagari, also names"
-                sendAndWaitForReply(engine, Recap.repair(problem))?.let(Recap::planIn)
-                    ?.takeIf { Recap.foreign(it) < foreign }?.let { plan = it }
+                setStepNote("${about}Asking for a better script")
+                val better = sendAndWaitForReply(engine, Recap.repair(problem))?.let(Recap::planIn)
+                    ?.takeIf { Recap.badness(it, limits) < Recap.badness(plan, limits) } ?: break
+                plan = better
             }
             beginLive(engine)
             setStepNote("${about}Giving the script to your PC")

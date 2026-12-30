@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "Recap videos: the voice speaks only Hindi (no more English lines in between), and it is calmer (1.15x). The program on your PC updates itself."
+          body: "Recap videos last two to three minutes, and the voice is at 1.2x. The program on your PC updates itself."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip

@@ -36,7 +36,7 @@ class PcLink(context: Context) {
     val name get() = prefs.getString("name", "").orEmpty()
 
     var speed: Double
-        get() = prefs.getString("voice_speed", null)?.toDoubleOrNull() ?: 1.15
+        get() = prefs.getString("voice_speed", null)?.toDoubleOrNull()?.takeIf { it in SPEEDS } ?: 1.2
         set(v) = prefs.edit().putString("voice_speed", v.toString()).apply()
     val isPaired get() = token.isNotEmpty() && pin.isNotEmpty()
 
@@ -165,9 +165,9 @@ class PcLink(context: Context) {
     companion object {
         const val PREFS = "limeai_pc"
         /** The version of the program on the PC that this app needs. */
-        const val NEEDED = 5
+        const val NEEDED = 6
         /** How much faster than normal the narrator talks. */
-        val SPEEDS = listOf(1.0, 1.1, 1.15, 1.25, 1.4, 1.5, 1.6)
+        val SPEEDS = listOf(1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6)
         private const val PORT = 8765
     }
 }

@@ -105,14 +105,15 @@ object Recap {
         val from = part.optDouble("from", 0.0)
         val to = part.optDouble("to", seconds)
         val last = number == parts.length()
-        // A part is to last about three minutes, so a faster narrator needs more words.
-        val full = Math.round(speed * 400).toInt() / 10 * 10
-        val words = if (to - from >= 360) full else ((to - from) * 0.45 * speed * 2.3).toInt().coerceIn(60, full)
+        val limits = limits(seconds, speed)
+        // A faster narrator needs more words to fill the same time. A short video has less to tell.
+        val words = if (limits != null) Math.round(speed * 370).toInt() / 10 * 10 else (seconds * 0.45 * speed * 2.3).toInt().coerceIn(60, 400)
         return withNotes(buildString {
             append("Write the narration of part $number of ${parts.length()} of the recap: \"${part.optString("title")}\".\n")
             append("Its story: ${part.optString("story").take(600)}\n")
             append("It uses the source from second ${from.toInt()} to second ${to.toInt()}. The user wrote: \"").append(wish.take(500)).append("\"\n")
             append("Rules:\n- About $words Hindi words in all, in lines of one short sentence each.\n")
+            if (limits != null) append("- Spoken, it lasts two to three minutes: never fewer than ${limits.first} words and never more than ${limits.last}.\n")
             append("- \"say\" is Hindi in Devanagari, spoken like a gripping storyteller. \"sub\" is the same sentence in short, simple English.\n")
             append("- Only Hindi is heard. Write every word of \"say\" in Devanagari, also names and English words, and never a sentence in another language.\n")
             append("- The first line is the most gripping moment, so that nobody scrolls on. Something new happens every few lines.\n")
@@ -124,10 +125,35 @@ object Recap {
         }, momentsFor(moments, from, to))
     }
 
-    /** The lines whose spoken words are not all written in Hindi letters. The voice would read them as English. */
-    fun foreign(plan: JSONObject): Int {
+    /** The fewest and most words of a narration that lasts two to three minutes. None for a video too short for that. */
+    fun limits(seconds: Double, speed: Double): IntRange? =
+        if (seconds < 240) null else Math.round(speed * 300).toInt()..Math.round(speed * 440).toInt()
+
+    private fun spoken(plan: JSONObject): List<String> {
         val lines = plan.getJSONArray("parts").getJSONObject(0).getJSONArray("lines")
-        return (0 until lines.length()).count { Regex("[A-Za-z]{2}").containsMatchIn(lines.optJSONObject(it)?.optString("say").orEmpty()) }
+        return (0 until lines.length()).map { lines.optJSONObject(it)?.optString("say").orEmpty() }
+    }
+
+    /** The lines whose spoken words are not all written in Hindi letters. The voice would read them as English. */
+    fun foreign(plan: JSONObject) = spoken(plan).count { Regex("[A-Za-z]{2}").containsMatchIn(it) }
+
+    private fun words(plan: JSONObject) = spoken(plan).sumOf { line -> line.split(Regex("\\s+")).count { it.isNotEmpty() } }
+
+    /** How far a script is from what was asked. Nothing is wrong at zero. */
+    fun badness(plan: JSONObject, limits: IntRange?): Int {
+        val words = words(plan)
+        return foreign(plan) * 1000 + if (limits == null) 0 else maxOf(0, limits.first - words, words - limits.last)
+    }
+
+    /** What the writer is asked to correct, or null. */
+    fun complaint(plan: JSONObject, limits: IntRange?): String? {
+        val words = words(plan)
+        val foreign = foreign(plan)
+        return listOfNotNull(
+            if (foreign > 0) "\"say\" of $foreign lines has English in it. All of \"say\" is Hindi in Devanagari, also names." else null,
+            if (limits != null && words < limits.first) "The narration has only $words words, so the video would be too short. Write at least ${limits.first + 40}, with more lines that tell more of what happens." else null,
+            if (limits != null && words > limits.last) "The narration has $words words, so the video would be too long. Write at most ${limits.last - 20}." else null,
+        ).joinToString(" ").ifEmpty { null }
     }
 
     fun repair(problem: String) = "The computer could not use the answer: $problem\nSend the whole json code block again, corrected."

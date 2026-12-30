@@ -31,11 +31,14 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = 5
+VERSION = 6
 # Where newer versions of this program come from.
 RELEASE = "https://github.com/cybermusa/LemonAIHub/releases/latest/download/LimeAI-PC.zip"
-SPEED = 1.15         # the narrator talks this much faster than the voice was made, unless the app says else
+SPEED = 1.2          # the narrator talks this much faster than the voice was made, unless the app says else
 GROUP = 20           # lines that one voice request speaks
+SHORTEST, LONGEST = 115, 178   # seconds that a video with a narrator lasts
+SLOWEST = 1.0        # the voice is never slowed below the way it was made
+BREATH = 0.6         # the longest pause added after a line of a video that is too short
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("LIME_PC_HOME") or HERE / "data")
 PORT = int(os.environ.get("LIME_PC_PORT") or 8765)
@@ -368,11 +371,11 @@ def speed():
         return SPEED
 
 
-def trimmed(job, source, target, start=None, length=None):
+def trimmed(job, source, target, start=None, length=None, pace=None):
     """The voice without the silence before and after it, so that a caption starts with the word."""
     cut = [] if start is None else ["-ss", start, "-t", length]
     quiet = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02"
-    job.ffmpeg(cut + ["-i", source, "-vn", "-af", f"{quiet},areverse,{quiet},areverse,atempo={speed()}", "-ar", "48000", "-ac", "2",
+    job.ffmpeg(cut + ["-i", source, "-vn", "-af", f"{quiet},areverse,{quiet},areverse,atempo={pace or speed()}", "-ar", "48000", "-ac", "2",
                       target], "Reading the voice")
     length = probe(job.folder / target)["duration"]
     if length < 0.15:
@@ -422,7 +425,7 @@ def find_voice(job, stem):
     return found[0] if found else None
 
 
-def voices(job, part, number, say):
+def voices(job, part, number, say, pace=None):
     """The voice file and its length for each line, or None where a line is silent."""
     lines = part["lines"]
     (job.folder / "voice").mkdir(exist_ok=True)
@@ -430,7 +433,7 @@ def voices(job, part, number, say):
 
     def use(i, source, start=None, length=None):
         target = f"work/v{number}-{i + 1}.wav"
-        done[i] = (target, trimmed(job, source, target, start, length))
+        done[i] = (target, trimmed(job, source, target, start, length, pace))
 
     def use_parts(group, file):
         for i, (start, length) in zip(group, split_at_pauses(job, f"voice/{file.name}", [lines[i] for i in group])):
@@ -462,6 +465,36 @@ def voices(job, part, number, say):
                 write_json(stamp, text)
             use_parts(group, target)
     return done
+
+
+def silent_length(line):
+    return min(15.0, max(1.5, line["to"] - line["from"]))
+
+
+def lasts(part, voice, gap=0.0):
+    """How long the video of this part will be."""
+    return sum(v[1] + 0.1 + gap if v else silent_length(line) for line, v in zip(part["lines"], voice))
+
+
+def fit(job, part, number, say, voice, duration):
+    """Voices and a pause after each line that bring the video between two and three minutes."""
+    spoken = [v for v in voice if v]
+    if not spoken:
+        return voice, 0.0
+    total, speech = lasts(part, voice), sum(v[1] for v in spoken)
+    rest = total - speech      # what stays as it is, however fast the narrator talks
+    if total > LONGEST:
+        pace, gap = min(2.0, speed() * speech / max(1.0, LONGEST - rest)), 0.0
+    elif total < SHORTEST and duration >= LONGEST:
+        # First breathing room between the lines, which leaves the voice as the user chose it.
+        gap = min(BREATH, (SHORTEST - total) / len(spoken))
+        if total + gap * len(spoken) >= SHORTEST - 0.5:
+            return voice, gap
+        pace = max(SLOWEST, speed() * speech / (SHORTEST - rest - gap * len(spoken)))
+    else:
+        return voice, 0.0
+    # The voice files are there already, so this asks Gemini for nothing.
+    return voices(job, part, number, say, pace), gap
 
 
 # ------------------------------------------------------------------ captions
@@ -528,9 +561,9 @@ def picture_filter(width, height):
             "scale=1080:1920,eq=brightness=-0.12[back];[b]scale=1080:-2[front];[back][front]overlay=0:(H-h)/2[p]")
 
 
-def segment(job, source, info, line, voice, title, name, words=True, narrated=False):
+def segment(job, source, info, line, voice, title, name, words=True, narrated=False, gap=0.0):
     """One line of the plan: its scene, exactly as long as its voice."""
-    length = voice[1] + 0.1 if voice else min(15.0, max(1.5, line["to"] - line["from"]))
+    length = voice[1] + 0.1 + gap if voice else silent_length(line)
     length = round(round(length * 30) / 30, 4)
     start = max(0.0, min(line["from"], info["duration"] - length))
     text = (line["sub"] or line["say"]) if words else ""
@@ -593,12 +626,15 @@ def render(job, plan):
         voice = voices(job, part, n, say)
         if any(line["say"] for line in part["lines"]) and not any(voice):
             notes.append(f"Video {n} has no voice, because there is no voice file and no Gemini key.")
+        voice, gap = fit(job, part, n, say, voice, info["duration"])
+        if any(voice) and info["duration"] >= LONGEST and lasts(part, voice, gap) < SHORTEST - 5:
+            notes.append(f'The script of part {n} was too short for two minutes. Write "part {n} again" for a longer one.')
         names = []
         for i, line in enumerate(part["lines"]):
             say(f"Scene {i + 1} of {len(part['lines'])}")
             name = f"s{i + 1:03d}"
             title = part["title"] if i == 0 else ""
-            segment(job, source, info, line, voice[i], title, name, plan["captions"], any(voice))
+            segment(job, source, info, line, voice[i], title, name, plan["captions"], any(voice), gap)
             names.append(name)
             done += 1
         say("Putting it together")
