@@ -70,7 +70,7 @@ The full guide is in [pc/GUIDE-bn.md](pc/GUIDE-bn.md) (Bangla) and [pc/README.md
 
 Gemini makes a thumbnail with a headline and the part number for each recap video and saves it on your phone. Write an ID and `thumbnail` for a new one, or `all thumbnails` for the videos that have none.
 
-The app writes an English caption and hashtags, fills in Meta Business Suite behind the chat and tells you the name of the page. When it cannot go on, it puts a picture of the page in the chat and waits for your word. Facebook does not permit programs to click through its site, and it may limit or close a page for that. Use it at your own risk.
+The app writes an English caption and hashtags and posts the video on facebook.com as a reel, with its thumbnail, behind the chat. The first time it asks for the name of your page, and it only posts while Facebook is open as that page. Write `page` and a name to change it, `AI label on` for Facebook's AI label, and add `without thumbnail` to go through Meta Business Suite instead. When it cannot go on, it puts a picture of the page in the chat and waits for your word. Facebook does not permit programs to click through its site, and it may limit or close a page for that. Use it at your own risk.
 
 ## A look inside
 

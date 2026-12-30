@@ -4381,6 +4381,8 @@ class MainActivity : AppCompatActivity() {
         class Again(val order: Publish.Order) : Waiting()
         /** The page is where it got stuck. */
         class Stuck(val order: Publish.Order, val things: org.json.JSONArray) : Waiting()
+        /** The user says on which page videos are posted. The browser was at [shown]. */
+        class Which(val order: Publish.Order, val shown: String) : Waiting()
     }
 
     private val waiting = mutableMapOf<String, Waiting>()
@@ -4414,8 +4416,31 @@ class MainActivity : AppCompatActivity() {
         if (posting) return answerPublish("A video is being posted right now. Wait until it is done.")
         numberOldVideos()
         val chat = thisChat.id
-        val order = Publish.read(prompt, java.time.LocalDateTime.now())
         val before = waiting[chat]
+        val (plain, said) = Publish.plainIn(prompt)
+        val order = Publish.read(said, java.time.LocalDateTime.now()).also { it.plain = plain }
+        if (order.id == null) {
+            Publish.labelIn(prompt)?.let { on ->
+                settings.aiLabel = on
+                return answerPublish(if (on) "From now on your reels get the AI label of Facebook." else "From now on your reels go without the AI label of Facebook. It can ask for the label on realistic videos that were made with AI.")
+            }
+            if (plain && before is Waiting.Stuck) {
+                waiting.remove(chat)
+                closePoster()
+                return postVideo(before.order.also { it.plain = true })
+            }
+            if (before is Waiting.Which && !Publish.saysNo(prompt)) {
+                val name = Publish.pageIn(prompt) ?: if (Publish.saysYes(prompt)) before.shown else prompt.trim().trim('"').take(75)
+                waiting.remove(chat)
+                settings.facebookPage = name
+                return postVideo(before.order)
+            }
+            Publish.pageIn(prompt)?.let { name ->
+                settings.facebookPage = name
+                if (before is Waiting.Stuck) return postVideo(before.order, goOn = true)
+                return answerPublish("Videos are posted on **$name** from now on.")
+            }
+        }
         // While the page waits for a word, one about the thumbnail can be meant for it.
         Publish.thumbs(prompt)?.takeIf { it.ids.isNotEmpty() || before !is Waiting.Stuck }?.let { return thumbsTurn(it) }
         if (order.id == null) {
@@ -4560,6 +4585,15 @@ class MainActivity : AppCompatActivity() {
         return best to if (best != null) "" else "Gemini made no picture. It said: \"${withoutPictures(MarkdownText.readable(reply)).replace(Regex("\\s+"), " ").take(160)}\"."
     }
 
+    /** The thumbnail as a JPEG file with a name, as sites want it. */
+    private fun thumbFile(video: Posts.Video): File? {
+        val from = Pictures.file(this, video.thumb) ?: return null
+        val picture = android.graphics.BitmapFactory.decodeFile(from.path) ?: return null
+        val to = workFile("thumbnail-${video.id}.jpg")
+        to.outputStream().use { picture.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+        return to
+    }
+
     /** The thumbnails that the user asks for in a Publish chat. */
     private suspend fun thumbsTurn(asked: Publish.Thumbs): List<String>? {
         val all = Posts.all(filesDir)
@@ -4570,16 +4604,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun postVideo(order: Publish.Order, goOn: Boolean = false): List<String>? {
-        val video = Posts.find(filesDir, order.id!!) ?: return answerPublish("There is no video with ID ${order.id}.")
+        var video = Posts.find(filesDir, order.id!!) ?: return answerPublish("There is no video with ID ${order.id}.")
         val at = order.at
-        if (at != null && at.isBefore(java.time.LocalDateTime.now().plusMinutes(Publish.SOONEST_MINUTES - 1))) {
+        fun tooLate() = at != null && at.isBefore(java.time.LocalDateTime.now().plusMinutes(Publish.SOONEST_MINUTES - 1))
+        val late = "That time is too close now. Write the ID again with a later time."
+        if (tooLate()) {
             waiting.remove(thisChat.id)
             closePoster()
-            return answerPublish("That time is too close now. Write the ID again with a later time.")
+            return answerPublish(late)
         }
         if (!facebookSignedIn()) return answerPublish("Sign in to Facebook first: Settings, then Facebook page. Then send the ID again.")
         val file = videoFile(video.video) ?: return answerPublish("The video of ${video.id} is not on the phone any more, so it cannot be posted.")
+        if (!order.plain && !hasThumb(video)) {
+            if (makeThumbs(listOf(video), "", "Publish").isEmpty()) {
+                return answerPublish("Video ${video.id} was not posted, because it has no thumbnail yet. To post it without one, write your message again and add \"without thumbnail\".")
+            }
+            video = Posts.find(filesDir, video.id) ?: video
+        }
         if (video.caption.isBlank() || !Publish.english(video.text)) writeCaption(video)
+        if (tooLate()) return answerPublish(late)
         val script = facebookScript()
 
         posting = true
@@ -4589,11 +4632,13 @@ class MainActivity : AppCompatActivity() {
             // A page that got stuck is still there, with what was done on it.
             val screen = poster?.takeIf { goOn && it.open && it.tag == video.id } ?: run {
                 closePoster()
-                BackPage(this, binding.rootContainer, FACEBOOK_PAGE, DESKTOP_AGENT, video.id).also { poster = it }
+                if (order.plain) BackPage(this, binding.rootContainer, FACEBOOK_PAGE, DESKTOP_AGENT, video.id).also { poster = it }
+                else BackPage(this, binding.rootContainer, FACEBOOK_HOME, DESKTOP_AGENT, video.id, FACEBOOK_SITES).also { poster = it }
             }
             waiting.remove(thisChat.id)
-            if (!screen.given) screen.file = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file, "video-${video.id}.${file.extension}")
-            val result = FacebookPoster(facebookPage(screen, script)).post(video.text, at) { page ->
+            val videoUri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file, "video-${video.id}.${file.extension}")
+            if (!screen.given && screen.files.isEmpty()) screen.file = videoUri
+            val pressing = { page: String ->
                 // Written down before the button is pressed: if the app dies now, it still asks before a second upload.
                 video.posted.add(
                     JSONObject().put("page", page).put("at", System.currentTimeMillis()).put("sure", false)
@@ -4601,7 +4646,16 @@ class MainActivity : AppCompatActivity() {
                 )
                 Posts.save(filesDir, video)
             }
+            val result = if (order.plain) FacebookPoster(facebookPage(screen, script)).post(video.text, at, pressing) else {
+                val picture = withContext(Dispatchers.IO) { thumbFile(video) }
+                screen.files = mapOf("video" to videoUri) + (picture?.let { mapOf("picture" to androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", it, it.name)) }.orEmpty())
+                ReelPoster(facebookPage(screen, script), settings.facebookPage, settings.aiLabel).post(video.text, at, picture != null, pressing)
+            }
             return when (result) {
+                is FacebookPoster.Result.Which -> {
+                    waiting[thisChat.id] = Waiting.Which(order, result.shown)
+                    answerPublish("On which page do I post your videos? Facebook is open as **${result.shown}** now. Write \"yes\" for this one, or the name of your page exactly as Facebook shows it. I keep it in mind for the next time.")
+                }
                 is FacebookPoster.Result.Done -> {
                     video.posted.last().put("sure", true)
                     Posts.save(filesDir, video)
@@ -4654,7 +4708,7 @@ class MainActivity : AppCompatActivity() {
         if (label.isBlank() && what == "tap") return answerPublish("I did not find that on the page.")
         if (Publish.forbidden(label)) return answerPublish("I do not press \"$label\". That can cost money or remove something. Do it yourself in Settings, Facebook page.")
         val page = facebookPage(screen, facebookScript())
-        if (Regex("^(Publish|Schedule)$").matches(label)) {
+        if (Regex("^(Publish|Schedule|Post|Share|Share now|Schedule (post|reel))$").matches(label)) {
             val video = Posts.find(filesDir, state.order.id!!)
             video?.posted?.add(JSONObject().put("page", "").put("at", System.currentTimeMillis()).put("sure", false).put("planned", 0L))
             video?.let { Posts.save(filesDir, it) }
@@ -4705,16 +4759,17 @@ class MainActivity : AppCompatActivity() {
             wv.requestFocus()
             val map = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
             for (c in text) {
-                val events = if (c == '\t') null else map.getEvents(charArrayOf(c))
+                val events = if (c == '\t' || c == '\n') null else map.getEvents(charArrayOf(c))
                 if (events != null) events.forEach { wv.dispatchKeyEvent(it) }
                 else for (action in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) {
-                    wv.dispatchKeyEvent(android.view.KeyEvent(action, android.view.KeyEvent.KEYCODE_TAB))
+                    wv.dispatchKeyEvent(android.view.KeyEvent(action, if (c == '\n') android.view.KeyEvent.KEYCODE_ENTER else android.view.KeyEvent.KEYCODE_TAB))
                 }
                 delay(60)
             }
         }
 
         override val given get() = screen.given
+        override fun hand(what: String) = screen.hand(what)
         override val open get() = screen.open
         override suspend fun pause(ms: Long) = delay(ms)
         override fun note(text: String) = setStepNote(text)
@@ -4724,7 +4779,7 @@ class MainActivity : AppCompatActivity() {
     private fun openFacebook() {
         webScreen?.close()
         chatAdapter.pauseVideo()
-        webScreen = WebScreen(this, FACEBOOK_PAGE, "Facebook page", !shownInNightMode, DESKTOP_AGENT, webHost, setOf("https://facebook.com", "https://*.facebook.com"))
+        webScreen = WebScreen(this, FACEBOOK_PAGE, "Facebook page", !shownInNightMode, DESKTOP_AGENT, webHost, FACEBOOK_SITES)
     }
 
     private fun facebookSignedIn() = CookieManager.getInstance().getCookie("https://www.facebook.com").orEmpty().contains("c_user=")
@@ -5657,7 +5712,7 @@ class MainActivity : AppCompatActivity() {
         val connected = GitHubSyncManager.isConnected(this)
         binding.tvGitHub.text = if (connected) "Connected as ${GitHubSyncManager.getUsername(this)}" else "Not connected"
         binding.tvRepo.text = repoLabel()
-        binding.tvFacebook.text = if (facebookSignedIn()) "Signed in" else "Not signed in"
+        binding.tvFacebook.text = if (!facebookSignedIn()) "Not signed in" else settings.facebookPage.ifEmpty { "Signed in" }
         binding.tvPc.text = PcLink(this).let { if (it.isPaired) "Paired with ${it.name.ifEmpty { "your PC" }}" else "Not connected" }
         val always = GitHubSyncManager.alwaysAllowed(this)
         binding.rowAlways.isVisible = always.isNotEmpty()
@@ -6521,6 +6576,8 @@ class MainActivity : AppCompatActivity() {
         const val MUSE_ASIDE = "#side"
         /** About half an hour. */
         const val MAX_TICKS = 4000
+        val FACEBOOK_SITES = setOf("https://facebook.com", "https://*.facebook.com")
+        const val FACEBOOK_HOME = "https://www.facebook.com/"
         const val FACEBOOK_PAGE = "https://business.facebook.com/latest/home"
         const val DESKTOP_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

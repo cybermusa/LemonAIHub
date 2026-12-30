@@ -105,7 +105,10 @@ object Publish {
     enum class Kind { NOW, AT, ASK, NOTHING }
 
     /** [say] is what is still missing, when [kind] is [Kind.ASK]. */
-    class Order(val id: String?, val kind: Kind, val at: LocalDateTime? = null, val say: String = "", val again: Boolean = false)
+    class Order(val id: String?, val kind: Kind, val at: LocalDateTime? = null, val say: String = "", val again: Boolean = false) {
+        /** Posted by the Business Suite, which takes no thumbnail. */
+        var plain = false
+    }
 
     private fun nfc(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC)
 
@@ -287,6 +290,24 @@ object Publish {
         val more = all.filterNot { id.matches(it) || thumbWord.matches(it) || it in making || it in harmless }
         return Thumbs(id.findAll(said).map { it.value }.distinct().toList(), if (more.isEmpty()) "" else id.replace(nfc(text), "").trim().take(400))
     }
+
+    private const val THUMB = "(?:[a-z]*thum[a-z]*|thamb[a-z]*|[\\u0980-\\u09FF]*থাম্ব[\\u0980-\\u09FF]*)"
+
+    /** Whether the video is to go without a thumbnail, and the order without the words about it. */
+    fun plainIn(text: String): Pair<Boolean, String> {
+        val said = nfc(text)
+        val without = Regex(nfc("(?i)(?:without|no)\\s+(?:an?\\s+|the\\s+)?$THUMB|$THUMB\\s+(?:ছাড়া|ছাড়াই|বাদে|chara|charai|sara)(?![\\u0980-\\u09FFa-z])"))
+        val with = Regex(nfc("(?i)with\\s+(?:an?\\s+|the\\s+)?$THUMB|$THUMB\\s+(?:সহ|সহকারে|soho|shoho)(?![\\u0980-\\u09FFa-z])"))
+        return without.containsMatchIn(said) to said.replace(without, " ").replace(with, " ").trim()
+    }
+
+    /** The page that the user names: "page My Films". */
+    fun pageIn(text: String): String? = Regex(nfc("(?i)^\\s*(?:page|পেজ|পেইজ)\\s*[:=]?\\s+(.{2,75}?)\\s*$")).find(nfc(text))?.groupValues?.get(1)
+        ?.takeIf { name -> words(plain(name)).none { it in sending || it in planning } }
+
+    /** "AI label on" or "AI label off". */
+    fun labelIn(text: String): Boolean? = Regex(nfc("(?i)^\\s*(?:ai|এআই)\\s*(?:label|lebel|লেবেল)\\s+(on|off|চালু|অন|বন্ধ|অফ)(?:\\s+(?:koro|kore dao|করো|করে দাও|রাখো))?\\s*$"))
+        .find(nfc(text))?.groupValues?.get(1)?.lowercase(Locale.US)?.let { it in set("on", "চালু", "অন") }
 
     private val harmlessHere = set("now", "ekhon", "akhon", "এখন", "এখনই", "এক্ষুনি")
 

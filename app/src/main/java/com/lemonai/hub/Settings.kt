@@ -52,6 +52,16 @@ class Settings(context: Context) {
         get() = prefs.getString("gemini_model_keyword", "Neon").orEmpty()
         set(v) = prefs.edit().putString("gemini_model_keyword", v.trim()).apply()
 
+    /** The page that videos are posted on, by its name on Facebook. */
+    var facebookPage: String
+        get() = prefs.getString("facebook_page", "").orEmpty()
+        set(v) = prefs.edit().putString("facebook_page", v.trim()).apply()
+
+    /** Reels say on Facebook that they were made with AI. */
+    var aiLabel: Boolean
+        get() = prefs.getBoolean("facebook_ai_label", false)
+        set(v) = prefs.edit().putBoolean("facebook_ai_label", v).apply()
+
     /** The question for notifications comes only once. */
     var askedToNotify: Boolean
         get() = prefs.getBoolean("asked_notify", false)

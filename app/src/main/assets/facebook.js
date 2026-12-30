@@ -1,4 +1,5 @@
-// Reads and helps the post composer of Meta Business Suite. The app calls it as (this)(op, argument).
+// Reads and helps the post composer of Meta Business Suite, and the one for reels on facebook.com, which
+// is the only one that takes a thumbnail. The app calls it as (this)(op, argument).
 // Everything is found by the words a person reads, since the page has no steady names for its parts.
 (function (op, arg) {
   const norm = t => (t || '').replace(/[\u200b\u00a0\u200e\u200f\u202a-\u202e]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -10,9 +11,60 @@
     // Switches and date fields are often see-through, with a drawing over them.
     return s.visibility !== 'hidden' && s.display !== 'none' && (el.tagName === 'INPUT' || +s.opacity > 0.05);
   };
-  const all = selector => [...document.querySelectorAll(selector)].filter(seen);
+  const everywhere = selector => [...document.querySelectorAll(selector)].filter(seen);
+
+  // On facebook.com posting goes on in a window over the feed, one step after the other. The steps before
+  // and after can lie beside it out of sight, and what is in the feed is never of any interest.
+  const onSite = /^(www|web)\.facebook\.com$/.test(location.hostname);
+  const live = el => {
+    if (!seen(el) || el.closest('[inert],[hidden],[aria-hidden="true"]')) return false;
+    const r = el.getBoundingClientRect();
+    const box = el.closest('[role=dialog]');
+    const b = box ? box.getBoundingClientRect() : { left: 0, right: innerWidth };
+    const x = r.left + r.width / 2;
+    return x >= b.left && x <= b.right;
+  };
+  const words = () => [...document.querySelectorAll('[role=dialog] span,[role=dialog] div,[role=dialog] h1,[role=dialog] h2,[role=dialog] h3')].filter(el => el.children.length === 0);
+  // The names of some steps are also words on other steps, so each is known by words of its own.
+  const steps = [
+    ['schedule', /^Choose a date and time in the future|^Schedule for later$/],
+    ['thumb', /^Upload your own thumbnail$|^Edit thumbnail$/],
+    ['settings', /^Reel settings$/],
+    ['edit', /^Edit reel$/],
+    ['post', /^Create post$/],
+  ];
+  const stepNow = () => {
+    const all = words();
+    for (const [name, re] of steps) {
+      const el = all.find(w => re.test(norm(w.textContent)) && live(w));
+      if (el) return { name, box: el.closest('[role=dialog]') };
+    }
+    return { name: '', box: null };
+  };
+  const step = onSite ? stepNow() : { name: '', box: null };
+  const all = selector => !onSite ? everywhere(selector) : !step.box ? [] : [...step.box.querySelectorAll(selector)].filter(live);
+  const MIND = /^What['’]s on your mind, (.+?)\?$/;
+  const mind = () => [...document.querySelectorAll('span,div')].find(el => el.children.length === 0 && MIND.test(norm(el.textContent)) && seen(el) && !el.closest('[role=dialog]'));
+  const pressable = el => el && (el.closest('button,[role=button],[role=menuitem],[role=radio],a[href]') || el);
+  // The upload, as long as the window shows how far it is.
+  const percent = () => {
+    const el = all('span,div').find(w => w.children.length === 0 && /^\d{1,3}\s?%$/.test(norm(w.textContent)));
+    return el ? parseInt(norm(el.textContent), 10) : -1;
+  };
+  // What stands under "Scheduling options" on the last step: "Publish now", or the planned time.
+  const planned = () => {
+    const lines = step.box ? step.box.innerText.split('\n').map(norm).filter(Boolean) : [];
+    const i = lines.indexOf('Scheduling options');
+    return step.name === 'settings' && i >= 0 ? lines[i + 1] || '' : '';
+  };
+  const cover = () => {
+    const big = all('img').map(el => [el.getBoundingClientRect(), el]).sort((a, b) => b[0].width * b[0].height - a[0].width * a[0].height)[0];
+    return big ? (big[1].currentSrc || big[1].src || '').slice(-120) : '';
+  };
+  const switchAt = re => { const w = word(re); return w && near(w, '[role=switch],input[type=checkbox]'); };
+
   const labelOf = el => norm(el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || '');
-  const things = () => all('button,[role=button],a[href],[role=menuitem],[role=switch],[role=checkbox],[role=radio],[role=option],[role=tab],[role=combobox],[role=spinbutton],input,textarea,[contenteditable=true]');
+  const things = () => (onSite && !step.box ? everywhere : all)('button,[role=button],a[href],[role=menuitem],[role=switch],[role=checkbox],[role=radio],[role=option],[role=tab],[role=combobox],[role=spinbutton],input,textarea,[contenteditable=true]');
   const buttons = re => all('button,[role=button],[role=menuitem],a[href]').filter(el => re.test(labelOf(el)));
   const word = re => all('span,div,h1,h2,h3,h4,label').find(el => el.children.length === 0 && re.test(norm(el.textContent)));
   // The control that stands closest to some words.
@@ -33,7 +85,11 @@
   const toggle = () => { const w = word(/^Set date and time$/); return w && near(w, '[role=switch],input[type=checkbox]'); };
   const isOn = el => !!el && (el.getAttribute('aria-checked') === 'true' || el.checked === true);
   const dateLike = /^([A-Z][a-z]{2,8} \d{1,2}, \d{4}|\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2} [A-Z][a-z]{2,8},? \d{4})$/;
-  const dateBox = () => all('input').find(el => dateLike.test(norm(el.value)) || /mm\/dd\/yyyy/i.test(el.placeholder || ''));
+  // Some fields are no inputs: they only show their name and what was chosen.
+  const inWords = re => onSite && step.name === 'schedule' ? all('[role=combobox],[role=button],button,label').map(el => [el, norm(el.innerText).split(' ').length < 9 && re.exec(norm(el.innerText))]).find(x => x[1]) : null;
+  const DATE_IN = /([A-Z][a-z]{2,8} \d{1,2}, \d{4}|\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2} [A-Z][a-z]{2,8},? \d{4})/, TIME_IN = /(\d{1,2}:\d{2}\s?([AP]M)?)/i;
+  const dateBox = () => all('input').find(el => dateLike.test(norm(el.value)) || /mm\/dd\/yyyy/i.test(el.placeholder || '')) || (inWords(DATE_IN) || [])[0];
+  const dateShown = () => { const el = dateBox(); return !el ? '' : el.value !== undefined && el.tagName === 'INPUT' ? norm(el.value) : (DATE_IN.exec(norm(el.innerText)) || [''])[0]; };
   const fields = () => all('input,[role=spinbutton]');
   const piece = re => fields().find(el => re.test(el.getAttribute('aria-label') || ''));
   // What a field may say about itself. A spinner keeps its value in more than one place, or in only one of them.
@@ -56,10 +112,10 @@
     const p = parts();
     if (p.hours && p.minutes) return number(p.hours) + ':' + number(p.minutes) + (p.meridiem ? ' ' + half(p.meridiem) : '');
     const one = all('input').find(el => /^\d{1,2}:\d{2}\s*([AP]M)?$/i.test(norm(el.value)));
-    return one ? norm(one.value) : '';
+    return one ? norm(one.value) : ((inWords(TIME_IN) || [])[1] || [''])[0];
   };
   // The button that sends the post: the lowest one that says so.
-  const sender = () => buttons(/^(Publish|Schedule)$/).sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+  const sender = () => buttons(onSite ? /^(Post|Publish|Schedule|Share|Share now|Schedule (post|reel))$/ : /^(Publish|Schedule)$/).sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
   const off = el => !el || el.disabled === true || el.getAttribute('aria-disabled') === 'true';
   // The name of the page stands in more than one place: where to post, in the preview, and at the story.
   const pageName = () => {
@@ -71,6 +127,26 @@
   };
 
   const named = name => {
+    if (onSite) {
+      if (name === 'mind') return pressable(mind());
+      if (name === 'profile') return everywhere('[role=button],button').find(el => /^(your profile|account|account controls and settings)$/i.test(norm(el.getAttribute('aria-label')))) || null;
+      // The row of a profile in the menu. Its name has to be the very same.
+      if (name.startsWith('who:')) {
+        const wanted = name.slice(4).toLowerCase();
+        const row = [...document.querySelectorAll('[role=dialog] *,[role=menu] *,[role=list] *')].find(el => el.children.length === 0 && live(el) && norm(el.textContent).toLowerCase() === wanted);
+        return row ? pressable(row) : everywhere('[role=button],button,[role=radio],a[href]').find(el => norm(el.getAttribute('aria-label')).toLowerCase() === 'switch to ' + wanted);
+      }
+      if (name === 'allProfiles') return everywhere('[role=button],button,a[href]').find(el => /^see all profiles$/i.test(labelOf(el)));
+      if (name === 'addVideo') return buttons(/^Add photos?\/videos?/i)[0] || buttons(/^Photo\/video$/i)[0];
+      if (name === 'next') return buttons(/^Next$/)[0];
+      if (name === 'editThumb') return buttons(/^Edit( thumbnail| cover)?$/i)[0];
+      if (name === 'upload') return buttons(/^Upload( (image|photo|thumbnail))?$/i)[0];
+      if (name === 'save') return buttons(/^Save$/)[0];
+      if (name === 'scheduling') return pressable(word(/^Scheduling options$/));
+      if (name === 'later') return buttons(/^Schedule for later$/)[0];
+      if (name === 'aiLabel') return switchAt(/^Add AI label$/);
+      if (name === 'option') return window.__limeOption;
+    }
     if (name === 'createPost') return buttons(/^Create post$/)[0];
     if (name === 'addMedia') return buttons(/^Add (photo\/video|video|photos\/videos)$/i)[0];
     if (name === 'fromDevice') return buttons(/upload from (your )?(computer|device)|^upload( video)?$/i)[0];
@@ -78,7 +154,7 @@
     if (name === 'toggle') return toggle();
     if (name === 'date') return dateBox();
     if (name === 'calendar') return window.__limeDay;
-    if (name === 'time') return all('input').find(el => /^\d{1,2}:\d{2}\s*([AP]M)?$/i.test(norm(el.value)));
+    if (name === 'time') return all('input').find(el => /^\d{1,2}:\d{2}\s*([AP]M)?$/i.test(norm(el.value))) || (inWords(TIME_IN) || [])[0];
     if (name === 'hours' || name === 'minutes' || name === 'meridiem') return parts()[name];
     if (name === 'send') return sender();
     if (/^#\d+$/.test(name)) return things()[+name.slice(1)];
@@ -87,6 +163,38 @@
 
   const run = {
     state: () => {
+      if (onSite) {
+        // Nobody listens to a page behind the chat.
+        document.querySelectorAll('video,audio').forEach(v => { v.muted = true; });
+        const who = MIND.exec(norm((mind() || {}).textContent));
+        const box = step.name === 'settings' ? textbox() : null;
+        const send = step.name === 'settings' ? sender() : null;
+        const next = named('next');
+        // Only what the page itself says about the post counts, not the words of the feed.
+        const told = everywhere('[role=alert],[role=status],[role=dialog],[aria-live]').filter(el => el !== step.box && !el.contains(step.box)).map(el => el.innerText || '').join('\n');
+        const media = step.name === 'post' && (percent() >= 0 || !!step.box.querySelector('video') || buttons(/^remove (post attachment|video|photo|media)/i).length > 0);
+        return {
+          login: /\/(login|checkpoint|two_step)/.test(location.pathname) || everywhere('input[type=password]').length > 0,
+          who: who ? who[1] : '',
+          page: who ? who[1] : '',
+          step: step.name,
+          windows: [...document.querySelectorAll('[role=dialog]')].filter(live).length,
+          media, percent: percent(),
+          next: !!next && !off(next),
+          text: box ? norm(box.value !== undefined ? box.value : box.innerText) : '',
+          textbox: !!box,
+          cover: step.name === 'thumb' || step.name === 'settings' ? cover() : '',
+          save: !off(named('save')),
+          date: step.name === 'schedule' ? dateShown() : '',
+          time: step.name === 'schedule' ? timeShown() : '',
+          planned: planned(),
+          boost: isOn(switchAt(/^Boost (post|reel)$/)),
+          ai: isOn(switchAt(/^Add AI label$/)),
+          ready: !!send && !off(send),
+          send: send ? labelOf(send) : '',
+          said: (told.match(/(post|video|reel)[^\n]{0,60}(published|scheduled|processed|processing|shared|posted)/i) || [''])[0],
+        };
+      }
       const is = composer();
       const box = is ? textbox() : null;
       const send = is ? sender() : null;
@@ -102,7 +210,7 @@
         text: box ? norm(box.value !== undefined ? box.value : box.innerText) : '',
         toggle: is && !!toggle(),
         scheduled: is && isOn(toggle()),
-        date: is ? norm((dateBox() || {}).value) : '',
+        date: is ? dateShown() : '',
         time: is ? timeShown() : '',
         ready: is && !off(send),
         send: send ? labelOf(send) : '',
@@ -113,7 +221,8 @@
     spot: () => {
       const el = named(arg);
       if (!el) return { found: false };
-      el.scrollIntoView({ block: 'center', inline: 'center' });
+      // Sideways, a window of facebook.com would show parts of the step beside this one.
+      el.scrollIntoView({ block: 'center', inline: onSite ? 'nearest' : 'center' });
       const r = el.getBoundingClientRect();
       const v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight };
       return { found: true, x: (r.left + r.width / 2 - v.offsetLeft) / v.width, y: (r.top + r.height / 2 - v.offsetTop) / v.height };
@@ -144,6 +253,18 @@
       box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
       return { ok: true };
     },
+    // The time in an open list of times.
+    option: () => {
+      const flat = t => norm(t).toUpperCase().replace(/\s/g, '').replace(/^0/, '');
+      window.__limeOption = everywhere('[role=option],[role=menuitemradio],[role=menuitem]').find(el => flat(el.innerText) === flat(arg)) || null;
+      return { ok: !!window.__limeOption };
+    },
+    // Opens the file window of the step through its own input, for a button that did not open it.
+    file: () => {
+      const input = step.box && [...step.box.querySelectorAll('input[type=file]')].find(el => !el.disabled && (arg !== 'video' || /video|\*\/\*/.test(el.accept) || !el.accept));
+      if (input) input.click();
+      return { ok: !!input };
+    },
     // What to press next in an open calendar to reach a day (year-month-day): the day, or an arrow to its month.
     calendar: () => {
       window.__limeDay = null;
@@ -154,11 +275,11 @@
       // A day that says its whole date.
       const month = months[m - 1];
       const whole = new RegExp('(\\b' + month + ' ' + d + '(st|nd|rd|th)?,? ' + y + ')|(\\b' + d + ' ' + month + ',? ' + y + ')', 'i');
-      let found = all(cells).find(el => !off(el) && whole.test(norm(el.getAttribute('aria-label'))));
+      let found = everywhere(cells).find(el => !off(el) && whole.test(norm(el.getAttribute('aria-label'))));
       if (found) { window.__limeDay = found; return { at: 'day' }; }
       // Or a calendar with the name of its month over the days.
       const title = new RegExp('^(' + months.join('|') + ') (\\d{4})$');
-      const head = all('div,span,h2,h3,h4').find(el => el.children.length === 0 && title.test(norm(el.textContent)));
+      const head = everywhere('div,span,h2,h3,h4').find(el => el.children.length === 0 && title.test(norm(el.textContent)));
       if (!head) return { at: 'none' };
       let box = head;
       const days = () => [...box.querySelectorAll('*')].filter(el => el.children.length === 0 && /^\d{1,2}$/.test(norm(el.textContent)) && seen(el));
@@ -185,8 +306,8 @@
     about: () => {
       const line = el => [el.tagName.toLowerCase(), el.type, el.getAttribute('role'), el.getAttribute('aria-label'), el.value !== undefined ? 'value=' + el.value : norm(el.innerText).slice(0, 30), el.getAttribute('aria-valuetext') && 'valuetext=' + el.getAttribute('aria-valuetext'), el.getAttribute('aria-valuenow') && 'valuenow=' + el.getAttribute('aria-valuenow'), el.placeholder, el.readOnly ? 'readonly' : ''].filter(Boolean).join(' | ').slice(0, 120);
       const fields = all('input,textarea,[role=spinbutton],[contenteditable=true]').map(line);
-      const popups = all('[role=dialog],[role=grid],[role=listbox]').slice(0, 3).map(el => el.getAttribute('role') + ': ' + norm(el.innerText).slice(0, 200));
-      return { text: ['Fields of the page:'].concat(fields.slice(0, 20), popups).join('\n') };
+      const popups = everywhere('[role=dialog],[role=grid],[role=listbox]').slice(0, 3).map(el => el.getAttribute('role') + ': ' + norm(el.innerText).slice(0, 200));
+      return { text: ['Fields of the page:' + (onSite ? ' step ' + (step.name || 'none') : '')].concat(fields.slice(0, 20), popups).join('\n') };
     },
     // Whether the page shows a caption from its beginning to its end, in whatever part of it. The box
     // of the text can change into something else once it is left, while its words stay for all to see.

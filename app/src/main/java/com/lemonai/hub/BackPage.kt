@@ -24,12 +24,20 @@ import android.widget.FrameLayout
  * front, but nothing of it is seen, no keyboard opens for it, and only the app touches it.
  */
 @SuppressLint("SetJavaScriptEnabled")
-class BackPage(activity: Activity, private val holder: ViewGroup, url: String, userAgent: String, val tag: String) {
+class BackPage(activity: Activity, private val holder: ViewGroup, url: String, userAgent: String, val tag: String, desktop: Set<String> = emptySet()) {
 
     /** The file that the page gets when it asks for one. */
     var file: Uri? = null
     var given = false
         private set
+    /** Files to hand over by their names, for a page that asks for more than one. */
+    var files: Map<String, Uri> = emptyMap()
+
+    fun hand(what: String) {
+        file = files[what] ?: return
+        given = false
+    }
+
     var web: AwakeWebView? = AwakeWebView(activity)
         private set
     val open get() = web != null
@@ -61,6 +69,7 @@ class BackPage(activity: Activity, private val holder: ViewGroup, url: String, u
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(wv, true)
         }
+        if (desktop.isNotEmpty()) DesktopMode.use(wv, activity, desktop)
         wv.noKeyboard = true
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =

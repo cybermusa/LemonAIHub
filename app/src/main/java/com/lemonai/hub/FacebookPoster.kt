@@ -13,7 +13,7 @@ import java.util.Locale
  * shows, so it can go on from wherever it stands. The send button is pressed only when the video,
  * the text and the time on the page are the ones that were asked for.
  */
-class FacebookPoster(private val page: Page) {
+open class FacebookPoster(protected val page: Page) {
 
     /** The page as the app can use it. */
     interface Page {
@@ -25,6 +25,8 @@ class FacebookPoster(private val page: Page) {
         suspend fun keys(text: String)
         /** The video was handed over when the page asked for a file. */
         val given: Boolean
+        /** From now on the page gets the [what], "video" or "picture", when it asks for a file. */
+        fun hand(what: String) {}
         val open: Boolean
         suspend fun pause(ms: Long)
         fun note(text: String)
@@ -35,20 +37,22 @@ class FacebookPoster(private val page: Page) {
         class Stopped(val why: String) : Result()
         /** The button was pressed, but the page did not say what became of it. */
         class Unsure(val page: String) : Result()
+        /** The user has to say first on which page videos are posted. The browser is at [shown] now. */
+        class Which(val shown: String) : Result()
     }
 
     /** The name of the page as it was last seen. It is not in every look. */
-    private var shownPage = ""
+    protected var shownPage = ""
 
-    private class Stop(val why: String) : Exception(why)
+    protected class Stop(val why: String) : Exception(why)
 
-    private suspend fun state(): JSONObject {
+    protected suspend fun state(): JSONObject {
         if (!page.open) throw Stop("The Facebook screen was closed, so nothing more was done.")
         return (page.run("state") ?: JSONObject()).also { now -> now.optString("page").takeIf { it.isNotBlank() }?.let { shownPage = it } }
     }
 
     /** Waits until [done] of the page holds, and returns that look at it. */
-    private suspend fun waitFor(seconds: Int, why: String, done: (JSONObject) -> Boolean): JSONObject {
+    protected suspend fun waitFor(seconds: Int, why: String, done: (JSONObject) -> Boolean): JSONObject {
         var left = seconds
         while (true) {
             val now = state()
@@ -59,7 +63,7 @@ class FacebookPoster(private val page: Page) {
         }
     }
 
-    private suspend fun tap(name: String, why: String) {
+    protected suspend fun tap(name: String, why: String) {
         if (!page.tap(name)) throw Stop(why)
         page.pause(800)
     }
@@ -166,7 +170,7 @@ class FacebookPoster(private val page: Page) {
         }
     }
 
-    private suspend fun write(text: String) {
+    protected suspend fun write(text: String) {
         if (state().optString("text").isNotBlank()) {
             page.run("mark", "textbox")
             page.pause(700)
@@ -176,7 +180,7 @@ class FacebookPoster(private val page: Page) {
     }
 
     /** The caption is on the page: in the box of the text, or in plain sight anywhere else on it. */
-    private suspend fun written(text: String, now: JSONObject? = null) =
+    protected suspend fun written(text: String, now: JSONObject? = null) =
         hasText(now ?: state(), text) || page.run("holds", text)?.optBoolean("ok") == true
 
     /** The beginning and the end are enough: the page draws emoji and hashtags in its own way. */
@@ -188,7 +192,7 @@ class FacebookPoster(private val page: Page) {
     }
 
     /** The calendar first, as a person does it, and then writing into the field. */
-    private suspend fun setDate(date: LocalDate) {
+    protected suspend fun setDate(date: LocalDate) {
         val before = state().optString("date")
         suspend fun there() = dateOf(state().optString("date"), before) == date
         if (dateOf(before) == date) return
@@ -225,7 +229,7 @@ class FacebookPoster(private val page: Page) {
         throw Stop("The date could not be set. You asked for $date and the page reads \"${state().optString("date")}\".")
     }
 
-    private suspend fun setTime(time: LocalTime) {
+    protected suspend fun setTime(time: LocalTime) {
         if (timeOf(state().optString("time")) == time) return
         val pieces = state().optString("time").count { it == ':' } == 1 && page.run("spot", "hours")?.optBoolean("found") == true
         if (pieces) {
@@ -241,12 +245,18 @@ class FacebookPoster(private val page: Page) {
             val written = time.format(DateTimeFormatter.ofPattern("hh:mm a", Locale.US))
             for (way in 0..1) {
                 tap("time", "I could not find the time field.")
+                // A list of times opens on some pages. The right one may be in it.
+                if (page.run("option", time.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US)))?.optBoolean("ok") == true && page.tap("option")) {
+                    page.pause(1000)
+                    if (timeOf(state().optString("time")) == time) return
+                    tap("time", "I could not find the time field.")
+                }
                 if (way == 0) page.run("fill", org.json.JSONArray().put("time").put(written).toString())
                 else {
                     page.run("mark", "time")
                     page.keys(written)
                 }
-                page.keys("\t")
+                page.keys(if (way == 0) "\t" else "\n")
                 page.pause(1000)
                 if (timeOf(state().optString("time")) == time) return
             }

@@ -60,7 +60,7 @@ jobs:
         with:
           tag_name: v3.0.${{ github.run_number }}
           name: LimeAI v3.0.${{ github.run_number }}
-          body: "The Facebook page in Settings opens in full desktop mode, as wide as on a computer. Pinch to zoom."
+          body: "Publishing: your ID now posts or schedules the video as a reel with its caption and the thumbnail that Gemini made. The app asks once on which page, and keeps to it."
           files: |
             release-apk/LimeAI.apk
             release-apk/LimeAI-PC.zip
